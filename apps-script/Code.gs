@@ -828,6 +828,8 @@ function routePwaSync_(body, perf) {
   // ADR-026：正式封存開關、即時內文（都限管理者＋feat_gmail，gmail.gs 檢查）
   if (body.action === 'gmailArchiveSet') return jsonOut(gmailArchiveSet_(caller, body.live));
   if (body.action === 'gmailBody') return jsonOut(gmailBody_(caller, body.msg_id));
+  // ADR-031 #1：▶️ 立即執行一條規則（限管理者＋feat_gmail、共用排程鎖，gmail.gs 檢查）
+  if (body.action === 'gmailRunRule') return jsonOut(gmailRunRule_(caller, body.rule_id, body.days));
   if (body.action === 'stockPushMe') return jsonOut(stockPushMe_(caller, body.symbol));
   if (body.action === 'selfNoteSet') {
     var sn = selfNoteSet_(caller, body.text);
