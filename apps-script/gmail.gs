@@ -558,6 +558,8 @@ function gmailClock_() { return Date.now(); }
  *   - 上限：hi＝opts.before（上一批的游標）或現在；下限沒有（lo＝0）。新進的信晚於 hi，交給排程
  *   - 時間預算用完、查詢失敗、或有信處理失敗（附件存不進去等）→ acc.complete＝false、acc.next_before＝游標：
  *     比游標新的信都已處理（或已在 gmail_log），帶著游標再跑一次就接著往舊的掃；重疊的部分由 msg_id 去重
+ *   - 切不動的窗（2 秒內仍 ≥ 上限串）才退回 start 位移翻頁；翻完整窗再查一次核對，列表中途變過就補處理多出來的串、
+ *     這一窗不算掃完（游標涵蓋它，下一批再核對）
  *   - 只有整段 [0, hi) 都查完、每封都處理成功，才 acc.complete＝true
  */
 function gmailScanAllHistory_(rule, opts, now, notes, acc, take) {
@@ -574,31 +576,18 @@ function gmailScanAllHistory_(rule, opts, now, notes, acc, take) {
     return;
   }
   var stack = [[0, top]];    // 後進先出：先推舊的一半、再推新的一半 → 由新到舊
-  while (stack.length) {
-    var w = stack.pop(), lo = w[0], hi = w[1];
-    if (gmailClock_() >= deadline) { stop(hi); return; }
-    var q = gmailRuleRangeQuery_(rule, lo, hi);
-    var threads;
-    try {
-      threads = GmailApp.search(q, 0, GMAIL_SCAN_MAX);
-      if (threads.length >= GMAIL_SCAN_MAX && hi - lo > GMAIL_HISTORY_MIN_SPLIT_MS) {
-        var mid = lo === 0 ? Math.floor(hi / 2) : lo + Math.floor((hi - lo) / 2);
-        stack.push([lo, mid]);
-        stack.push([mid, hi]);
-        continue;
-      }
-      for (var page = 1; threads.length >= page * GMAIL_SCAN_MAX; page++) {
-        if (page >= GMAIL_HISTORY_MAX_PAGES) throw new Error('同一個時間窗超過 ' + (page * GMAIL_SCAN_MAX) + ' 串');
-        threads = threads.concat(GmailApp.search(q, page * GMAIL_SCAN_MAX, GMAIL_SCAN_MAX));
-      }
-    } catch (err) {
-      notes.push('規則 ' + rule.rule_id + ' 查詢失敗（' + String(err && err.message || err) + '），這批先停');
-      stop(hi);
-      return;
+  // 切不動的窗才用：start 位移把整窗翻完（第一頁已查過）
+  var allPages = function (q, threads) {
+    for (var page = 1; threads.length >= page * GMAIL_SCAN_MAX; page++) {
+      if (page >= GMAIL_HISTORY_MAX_PAGES) throw new Error('同一個時間窗超過 ' + (page * GMAIL_SCAN_MAX) + ' 串');
+      threads = threads.concat(GmailApp.search(q, page * GMAIL_SCAN_MAX, GMAIL_SCAN_MAX));
     }
-    acc.windows++;
+    return threads;
+  };
+  // 處理一窗的串（每封只在自己時間落在的那一窗）；時間到回 false
+  var processThreads = function (threads, lo, hi) {
     for (var i = 0; i < threads.length; i++) {
-      if (gmailClock_() >= deadline) { stop(hi); return; }
+      if (gmailClock_() >= deadline) return false;
       var thread = threads[i];
       var failed = false;
       thread.getMessages().forEach(function (msg) {
@@ -608,6 +597,54 @@ function gmailScanAllHistory_(rule, opts, now, notes, acc, take) {
         if (!take(rule, thread, msg)) failed = true;
       });
       if (failed) retryBefore = Math.max(retryBefore, hi);
+    }
+    return true;
+  };
+  var idsOf = function (threads) {
+    var ids = {}, dup = false;
+    threads.forEach(function (t) { var id = String(t.getId()); if (ids[id]) dup = true; ids[id] = true; });
+    return { ids: ids, dup: dup };
+  };
+  while (stack.length) {
+    var w = stack.pop(), lo = w[0], hi = w[1];
+    if (gmailClock_() >= deadline) { stop(hi); return; }
+    var q = gmailRuleRangeQuery_(rule, lo, hi);
+    var threads, paged = false;
+    try {
+      threads = GmailApp.search(q, 0, GMAIL_SCAN_MAX);
+      if (threads.length >= GMAIL_SCAN_MAX && hi - lo > GMAIL_HISTORY_MIN_SPLIT_MS) {
+        var mid = lo === 0 ? Math.floor(hi / 2) : lo + Math.floor((hi - lo) / 2);
+        stack.push([lo, mid]);
+        stack.push([mid, hi]);
+        continue;
+      }
+      paged = threads.length >= GMAIL_SCAN_MAX;
+      if (paged) threads = allPages(q, threads);
+    } catch (err) {
+      notes.push('規則 ' + rule.rule_id + ' 查詢失敗（' + String(err && err.message || err) + '），這批先停');
+      stop(hi);
+      return;
+    }
+    acc.windows++;
+    if (!processThreads(threads, lo, hi)) { stop(hi); return; }
+    if (!paged) continue;
+    // start 位移翻頁時信箱若在變（某串多一封新回覆被頂到前面、某串被刪），後面的頁會整個位移而漏串。
+    // 翻完再整窗查一次核對：第一輪有重複、或第二輪多出沒看過的串＝列表在中途變過 →
+    // 先把多出來的串處理掉，這一窗不算掃完（游標涵蓋它，下一批再核對一次；重疊由 msg_id 去重）
+    var first = idsOf(threads), again;
+    try {
+      again = allPages(q, GmailApp.search(q, 0, GMAIL_SCAN_MAX));
+    } catch (err2) {
+      notes.push('規則 ' + rule.rule_id + ' 查詢失敗（' + String(err2 && err2.message || err2) + '），這批先停');
+      stop(hi);
+      return;
+    }
+    var second = idsOf(again);
+    var extra = again.filter(function (t) { return !first.ids[String(t.getId())]; });
+    if (first.dup || second.dup || extra.length) {
+      notes.push('規則 ' + rule.rule_id + ' 同一個時間窗超過 ' + GMAIL_SCAN_MAX + ' 串、翻頁中途信箱有變動，這一窗下一批再核對一次');
+      retryBefore = Math.max(retryBefore, hi);
+      if (!processThreads(extra, lo, hi)) { stop(hi); return; }
     }
   }
   if (retryBefore) { acc.complete = false; acc.next_before = retryBefore; }

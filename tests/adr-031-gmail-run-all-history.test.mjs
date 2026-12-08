@@ -13,6 +13,8 @@
  *   8. 只跑指定的那一條、共用排程鎖；續跑游標只收在全部歷史、正整數、不晚於現在
  *   9. 3／7／30 天完全不變：查詢仍是 newer_than、回傳不多 complete 欄位
  *  10. logs 與 LINE 標頭寫「全部歷史」，沒掃完的批標「未掃完」
+ *  11. 同一個最小時間窗（2 秒內）仍滿 100 串、只能 start 翻頁時，翻頁中途信箱變動（舊串多一封新回覆被頂到最前面、
+ *      新信進來、某串被刪）：不漏信、不重複，列表有變的那一批不能說掃完，續跑核對後才 complete:true
  * 3／7／30 與排程的既有行為由 adr-031-gmail-run-rule*／adr-016-controller 原測試守住（本票沒改它們的期待值）。
  *
  * 跑法：npm test
@@ -50,7 +52,7 @@ const thread = (id, messages) => ({ id, messages, labels: new Set() });
  * 假 GmailApp，比照真 Gmail 的搜尋：
  *   - from:(x) 比寄件者；after:／before: 收 Unix 秒、兩邊都不含；條件逐封比，串裡有一封符合就回整串
  *   - 結果依「串的最後一封時間」新到舊排；尊重 start／max（真 Gmail 的 start 位移翻頁在信箱變動時會漏串）
- *   - onSearch(n)：第 n 次查詢之前可以改信箱（模擬掃的中途有新信）
+ *   - onSearch(n, threads, q, start)：第 n 次查詢之前可以改信箱（模擬掃的中途有新信、某串被刪）
  *   - cost：每個動作讓假時鐘走多久（毫秒）。真的花時間的是查詢、讀串、處理一封（存附件、寫列、貼標籤）
  * 沒列的方法一呼叫就丟例外（不能標已讀、刪信、封存）
  */
@@ -92,7 +94,7 @@ function fakeGmail(threads, onSearch, clock, cost) {
   const last = (t) => Math.max(...t.messages.map((m) => m.date.getTime()));
   const GmailApp = guarded('GmailApp', {
     search: (q, start, max) => {
-      if (onSearch) onSearch(queries.length, threads);
+      if (onSearch) onSearch(queries.length, threads, q, start || 0);
       spend(cost.search);
       queries.push(q);
       const hit = threads.filter((t) => t.messages.some((m) => matches(q, m))).sort((a, b) => last(b) - last(a));
@@ -233,6 +235,68 @@ describe('掃的中途信箱在變', () => {
     const ids = logIds(e);
     assertUnique(ids);
     for (const id of before) assert.ok(ids.includes(id), '漏了 ' + id);
+  });
+});
+
+/* ========================================================================== */
+describe('同一個最小時間窗仍滿 100 串（只能 start 翻頁）、翻頁中途信箱在變', () => {
+  // 250 串擠在同一毫秒（400 天前）：切到 2 秒還是滿 100 串，只能用 start 位移翻頁
+  const burst = () => Array.from({ length: 250 }, (_, i) =>
+    thread('b-t' + i, [msg('b' + i, 'news@example.com', new Date(Date.UTC(2025, 10, 1, 3, 0, 0)))]));
+  const paged = (e) => e.gmail.queries.length > 0 && e.gmail.results.filter((n) => n >= 100).length > 0;
+
+  test('翻到第 2 頁前，第 3 頁的舊串多一封新回覆（被頂到最前面）、又來一串新信 → 不漏、不重複；這批不說掃完，續跑核對後才掃完', () => {
+    const threads = burst();
+    const original = threads.map((t) => t.messages[0].id);
+    let changed = false;
+    const e = env({ threads, onSearch: (_n, all, _q, start) => {
+      if (!changed && start === 100) {
+        changed = true;
+        all.find((t) => t.id === 'b-t220').messages.push(msg('reply220', 'news@example.com', new Date()));
+        all.push(thread('fresh', [msg('fresh1', 'news@example.com', new Date())]));
+      }
+    } });
+    const r1 = e.run(ADMIN, 10050, 'all');
+    assert.ok(changed && paged(e), '確實走到 start 翻頁');
+    assert.equal(r1.complete, false, '翻頁中途列表變過，這批不能說掃完');
+    assert.equal(typeof r1.next_before, 'number');
+    assert.ok(r1.notes.some((n) => /翻頁中途信箱有變動/.test(n)), JSON.stringify(r1.notes));
+    let ids = logIds(e);
+    assertUnique(ids);
+    for (const id of original) assert.ok(ids.includes(id), '漏了 ' + id + '（被頂到前面的串也要處理到）');
+    // 續跑：列表不再變 → 核對一致、掃完；不重做
+    const r2 = e.run(ADMIN, 10050, 'all', r1.next_before);
+    assert.equal(r2.complete, true, JSON.stringify(r2.notes));
+    assert.equal(r2.processed, 0);
+    ids = logIds(e);
+    assertUnique(ids);
+    assert.ok(!ids.includes('reply220') && !ids.includes('fresh1'), '晚於這次起點的新信留給排程／下次，不在這窗處理');
+  });
+
+  test('翻頁中途第 1 頁有一串被刪（其他串往前遞補）→ 原本的串一封都不漏；這批不說掃完', () => {
+    const threads = burst();
+    let changed = false;
+    const e = env({ threads, onSearch: (_n, all, _q, start) => {
+      if (!changed && start === 100) { changed = true; all.splice(all.findIndex((t) => t.id === 'b-t5'), 1); }
+    } });
+    const r1 = e.run(ADMIN, 10050, 'all');
+    assert.ok(changed);
+    assert.equal(r1.complete, false);
+    const ids = logIds(e);
+    assertUnique(ids);
+    for (let i = 0; i < 250; i++) if (i !== 5) assert.ok(ids.includes('b' + i), '漏了 b' + i);
+    const r2 = e.run(ADMIN, 10050, 'all', r1.next_before);
+    assert.equal(r2.complete, true);
+    assert.equal(r2.processed, 0);
+  });
+
+  test('翻頁中途信箱沒變：一次掃完、每封剛好一次（核對不多報）', () => {
+    const e = env({ threads: burst() });
+    const r = e.run(ADMIN, 10050, 'all');
+    assert.ok(paged(e));
+    assert.equal(r.complete, true, JSON.stringify(r.notes));
+    assert.equal(r.processed, 250);
+    assertUnique(logIds(e));
   });
 });
 
