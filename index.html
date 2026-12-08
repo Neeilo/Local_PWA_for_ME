@@ -3687,17 +3687,24 @@ async function addGmailRule(){
 
 /* ▶️ 立即執行一條規則（ADR-031 #4）：只在 2.0 郵件頁、啟用中的規則列出現（1.0 設定頁不變，D-1／D-4）。
    先確認（規則名＋3／7／30 天，預設 3）才送 gmailRunRule（trigger:'manual'）；執行中所有 ▶️ 停用。
-   結果畫在那一列下面：封數、逐封主旨／解析／去向；0 封＝沒有新信；busy 與其他錯誤講原因。不存 localStorage */
+   結果畫在那一列下面：封數、逐封主旨／解析／去向；0 封＝沒有新信；busy 與其他錯誤講原因。不存 localStorage
+   全部歷史（days:'all'，ADR-031 後續票）：沒有日期下限、分批跑。雲端回 complete:false 時顯示「還沒掃完」
+   ＋「繼續掃」（帶 before＝next_before）；只有 complete:true 才說掃完。游標只放記憶體 */
 const GMAIL_RUN_DAYS = [3, 7, 30];
+const GMAIL_RUN_ALL = 'all';
+function gmailRunSpan(d){ return d===GMAIL_RUN_ALL ? '全部歷史' : '近 '+d+' 天'; }
+function gmailRunDateKey(ms){ const d=new Date(Number(ms)); return isNaN(d.getTime()) ? '' : todayKey(d); }
 const GMAIL_RUN_ERRORS = {
   busy:'排程正在跑，稍後再按一次', forbidden:'只有管理者（而且開了 📬 郵件）可以執行',
   rule_inactive:'這條規則已停用，重新整理後再試', rule_not_found:'找不到這條規則，請重新整理',
-  rule_invalid:'規則沒通過檢查（寄件者與主旨關鍵字都空、或 rule_id 重複）', invalid_days:'天數只能選 3／7／30 天',
+  rule_invalid:'規則沒通過檢查（寄件者與主旨關鍵字都空、或 rule_id 重複）', invalid_days:'天數只能選 3／7／30 天或全部歷史',
+  invalid_cursor:'續跑位置不對，請重新選「全部歷史」從頭掃（已處理的信不會重做）',
+  unsupported_subject_kw:'這條規則的主旨關鍵字有「全部歷史」看不懂的寫法，為了不誤處理，沒有執行（3／7／30 天不受影響）',
   missing_rule_id:'少了規則編號，請重新整理', no_log_sheet:'還沒有 gmail_log 分頁（先在 LINE 傳「初始化」）',
   no_rules_sheet:'還沒有 gmail_rules 分頁（先在 LINE 傳「初始化」）', run_failed:'執行到一半出錯，已處理的信都有記錄'
 };
 const GMAIL_FATE_LABEL = { kept:'📥 留下', archived:'🗄️ 已封存', dry_run:'🧪 預演：本來會封存', skipped:'⏭️ 跳過', failed:'❌ 封存失敗' };
-let gmailRun = null;          // { rule_id, step:'ask'|'running'|'done', days, result }
+let gmailRun = null;          // { rule_id, step:'ask'|'running'|'done', days, result, before }
 function gmailRunRowHtml(r, on){
   if(!isV2() || !on) return '';
   const id=String(r.rule_id), mine=gmailRun && String(gmailRun.rule_id)===id;
@@ -3706,11 +3713,12 @@ function gmailRunRowHtml(r, on){
   if(!mine) return btn;
   if(gmailRun.step==='ask') return `<div class="sys-add">
       <div class="field-label">立即執行「${esc(r.source_name)}」</div>
-      <div class="seg">${GMAIL_RUN_DAYS.map(d=>`<button class="${gmailRun.days===d?'sel':''}" onclick="pickGmailRunDays(${d})">近 ${d} 天</button>`).join('')}</div>
+      <div class="seg">${GMAIL_RUN_DAYS.map(d=>`<button class="${gmailRun.days===d?'sel':''}" onclick="pickGmailRunDays(${d})">近 ${d} 天</button>`).join('')}<button class="${gmailRun.days===GMAIL_RUN_ALL?'sel':''}" onclick="pickGmailRunDays('${GMAIL_RUN_ALL}')">全部歷史</button></div>
       <p class="slot-hint">會真的處理：貼 Gmail 標籤、依規則存 PDF、寫進 gmail_log；封存照「📬 郵件封存」開關（沒開＝只預演）。已處理過的信不會重做。</p>
+      ${gmailRun.days===GMAIL_RUN_ALL?`<p class="slot-hint">⚠️ 全部歷史：沒有日期下限，這條規則所有相符的舊信都會照上面的方式真的處理，可能要好幾分鐘。一批最多跑約 3 分鐘，沒掃完會顯示「還沒掃完」，再按「繼續掃」接著往舊的掃。</p>`:''}
       <div class="row"><button class="btn" onclick="runGmailRule()">確定執行</button><button class="btn ghost" onclick="cancelGmailRun()">取消</button></div>
     </div>`;
-  if(gmailRun.step==='running') return `<div class="row"><button class="btn ghost" disabled>⏳ 執行中…</button></div><div class="empty-hint">正在處理近 ${gmailRun.days} 天的信，請稍候</div>`;
+  if(gmailRun.step==='running') return `<div class="row"><button class="btn ghost" disabled>⏳ 執行中…</button></div><div class="empty-hint">正在處理${gmailRunSpan(gmailRun.days)}的信${gmailRun.days===GMAIL_RUN_ALL?'（一批最多約 3 分鐘）':''}，請稍候</div>`;
   return btn + gmailRunResultHtml(gmailRun.result);
 }
 function gmailRunResultHtml(res){
@@ -3719,10 +3727,18 @@ function gmailRunResultHtml(res){
     return `<div class="empty-hint">⚠️ ${esc(res ? (GMAIL_RUN_ERRORS[code]||code||'執行失敗') : '連不上雲端，沒有執行（離線或逾時）')}</div>`;
   }
   const notes=(res.notes||[]).map(n=>`<div class="slot-hint">・${esc(n)}</div>`).join('');
-  if(!res.processed) return `<div class="empty-hint">沒有新信（近 ${esc(res.days)} 天）</div>${notes}`;
+  const all=res.days===GMAIL_RUN_ALL;
+  const span=all ? '全部歷史' : '近 '+esc(res.days)+' 天';
+  // 全部歷史：只有 complete===true 才算掃完；其他（false、沒帶）一律當沒掃完，給「繼續掃」
+  const more=all && res.complete!==true;
+  const state=!all ? '' : more
+    ? `<div class="empty-hint">⏸️ 還沒掃完${res.next_before?'：'+esc(gmailRunDateKey(res.next_before))+'（含）以前的信還沒看完':''}</div>
+       <div class="row"><button class="btn" ${res.next_before?'':'disabled'} onclick="continueGmailRun()">▶️ 繼續掃</button></div>`
+    : `<div class="empty-hint">✅ 全部歷史已掃完</div>`;
+  if(!res.processed) return `<div class="empty-hint">${all?'這批沒有新處理的信':'沒有新信'}（${span}）</div>${state}${notes}`;
   const rows=(res.items||[]).map(it=>`<div class="sys-row"><div class="who">${esc(it.subject||'（沒有主旨）')}
       <small>${esc(it.status||'')}・${esc(GMAIL_FATE_LABEL[it.inbox_action_status]||'⏳ 去向待下一輪')}</small></div></div>`).join('');
-  return `<div class="field-label">處理 ${esc(res.processed)} 封（近 ${esc(res.days)} 天）</div>${rows}${notes}`;
+  return `<div class="field-label">${all?'這批':''}處理 ${esc(res.processed)} 封（${span}）</div>${state}${rows}${notes}`;
 }
 function askGmailRun(id){
   if(gmailRun && gmailRun.step==='running') return;
@@ -3730,7 +3746,7 @@ function askGmailRun(id){
   renderSysCard();
 }
 function pickGmailRunDays(d){
-  if(!gmailRun || gmailRun.step!=='ask' || !GMAIL_RUN_DAYS.includes(d)) return;
+  if(!gmailRun || gmailRun.step!=='ask' || !(GMAIL_RUN_DAYS.includes(d) || d===GMAIL_RUN_ALL)) return;
   gmailRun.days=d; renderSysCard();
 }
 function cancelGmailRun(){
@@ -3741,11 +3757,24 @@ async function runGmailRule(){
   if(!gmailRun || gmailRun.step!=='ask') return;
   const run=gmailRun;
   run.step='running'; renderSysCard();
+  const cursor=(run.days===GMAIL_RUN_ALL && run.before) ? {before:run.before} : {};
   let r=null;
-  try{ r=await cloudPost({action:'gmailRunRule', rule_id:run.rule_id, days:run.days, trigger:'manual'}); }catch(e){ r=null; }
+  try{ r=await cloudPost(Object.assign({action:'gmailRunRule', rule_id:run.rule_id, days:run.days, trigger:'manual'}, cursor)); }catch(e){ r=null; }
   run.step='done'; run.result=r;
   if(gmailRun===run) renderSysCard();
-  if(r && r.success) toast(r.processed ? '▶️ 處理了 '+r.processed+' 封' : '▶️ 沒有新信');
+  if(!(r && r.success)) return;
+  if(run.days===GMAIL_RUN_ALL && r.complete!==true) toast('▶️ 這批處理了 '+(r.processed||0)+' 封，還沒掃完');
+  else if(run.days===GMAIL_RUN_ALL) toast(r.processed ? '▶️ 處理了 '+r.processed+' 封，全部歷史已掃完' : '▶️ 全部歷史已掃完，沒有新信');
+  else toast(r.processed ? '▶️ 處理了 '+r.processed+' 封' : '▶️ 沒有新信');
+}
+/* 全部歷史沒掃完：用上一批的 next_before 接著往舊的掃（同一條規則、同一個確認過的選擇） */
+function continueGmailRun(){
+  const run=gmailRun;
+  if(!run || run.step!=='done' || run.days!==GMAIL_RUN_ALL) return;
+  const r=run.result;
+  if(!r || !r.success || r.complete===true || !r.next_before) return;
+  run.before=r.next_before; run.step='ask';
+  return runGmailRule();
 }
 
 /* ---------- 📬 郵件（ADR-016 T7） ----------

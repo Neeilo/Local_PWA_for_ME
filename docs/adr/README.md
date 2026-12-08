@@ -40,7 +40,7 @@
 | ADR-025 | 圖書館閱讀狀態 | 現行；logs 規則被 ADR-026 修訂 |
 | ADR-026 | Mail 整理 v2 與 logs 補齊 | 現行；正式封存開關只由專案擁有者在 App 開啟 |
 | ADR-030 | 圖書館群組：收藏與週報搬進專屬 LINE 群組（`cmd_clips`／`notify_clips`、「週報」關鍵字） | 現行，正文 [030-library-group.md](030-library-group.md)；修訂 ADR-020 B-1、ADR-028 D-6 |
-| ADR-031 | Mail 規則單獨執行：▶️ 立即執行一條規則（`gmailRunRule`） | 草稿（定案在 Notion，實作中）；#1 後端、#2 封存掃描接線、#3 LINE 手動彙報、#4 PWA ▶️ 按鈕已實作，正文於後續票補進 repo |
+| ADR-031 | Mail 規則單獨執行：▶️ 立即執行一條規則（`gmailRunRule`） | 現行，正文 [031-gmail-run-rule.md](031-gmail-run-rule.md)；#1～#4（後端、封存掃描、LINE 手動彙報、PWA ▶️）已上線待實機驗收；後續票「全部歷史」（分批、續跑游標）與正文同一支 PR |
 | ADR-029 | 到期提醒一天兩輪：07:00 主推＋16:00 補推 | 現行，正文 [029-due-twice.md](029-due-twice.md)；修訂 ADR-019 的重推時間（隔天 9 點 → 07:00）；重申 ADR-009 只推一次 |
 | ADR-028 | 圖書館週報：每週五 AI 挑推薦＋可略過清單、一鍵標已讀、我的關注 | 現行，正文 [028-clip-report.md](028-clip-report.md)；D-6「推一對一」被 ADR-030 修訂為推圖書館群組 |
 | ADR-027 | 圖書館 Threads 收藏：比照 IG 收齊＋作者串文合併；圖書館設定；Apify 上限兩個都停 | 現行，正文 [027-threads-clips.md](027-threads-clips.md)；修訂 ADR-021 D-12（Threads 例外）、ADR-020 的 Apify 上限處理 |

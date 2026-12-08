@@ -60,14 +60,186 @@ var GMAIL_PROBE_SAMPLES = 3;
  * 兩個都空回 ''：那等於撈整個信箱，呼叫端不能查。
  */
 function gmailRuleQuery_(rule, days) {
+  var base = gmailRuleBaseQuery_(rule);
+  return base ? base + ' newer_than:' + days + 'd' : '';
+}
+
+/** 寄件者＋主旨關鍵字（不含時間條件）。兩個都空回 ''（＝整個信箱，呼叫端不能查） */
+function gmailRuleBaseQuery_(rule) {
   var from = String(rule.from == null ? '' : rule.from).trim();
   var kw = String(rule.subject_kw == null ? '' : rule.subject_kw).trim();
   if (!from && !kw) return '';
   var parts = [];
   if (from) parts.push('from:(' + from + ')');
   if (kw) parts.push('subject:(' + kw + ')');
-  parts.push('newer_than:' + days + 'd');
   return parts.join(' ');
+}
+
+/**
+ * 全部歷史的一個時間窗 [lo, hi)（毫秒）。Gmail 的 after:／before: 收 Unix 秒；兩端各多留 1 秒
+ * （邊界含不含由程式逐封比 getDate() 決定，查詢只會多、不會少）。lo＝0 表示沒有下限（不加 after:）。
+ * 規則條件全空一樣回 ''——全部歷史也不能退化成全信箱搜尋
+ */
+function gmailRuleRangeQuery_(rule, lo, hi) {
+  var base = gmailRuleBaseQuery_(rule);
+  if (!base) return '';
+  var parts = [base];
+  if (lo > 0) parts.push('after:' + (Math.floor(lo / 1000) - 1));
+  parts.push('before:' + (Math.ceil(hi / 1000) + 1));
+  return parts.join(' ');
+}
+
+/**
+ * 一封信的主旨符不符合規則的 subject_kw（全部歷史逐封確認用）。
+ * Gmail 搜尋是「串裡有一封符合就回整串」：同一串裡可能有同寄件者、主旨不符的信，不能跟著處理。
+ * subject_kw 照原樣放進 Gmail 的 subject:(…)。這裡**不是**完整的 Gmail 搜尋語法，只認下面這個子集，
+ * 認得的部分照 Gmail 的語意比；看不懂的一律不放行（gmailSubjectParse_ 回 ok:false，全部歷史整條規則不跑）：
+ *   - 空白分隔＝都要有（AND，大寫 AND 可寫可不寫）；`a OR b`／`a | b`／`{a b}`＝其一即可
+ *   - `-詞`／`-(…)`／`-"片語"`＝不能有（跟「要有」用同一套比對）；"片語"＝這幾個詞要依序相連；`( … )` 分組
+ *   - 正規化：NFKC（全形轉半形）、不分大小寫；字母數字以外的符號（標點、【】、#、- 等）當分隔，跟 Gmail 一樣
+ *   - **英文／數字（含其他拼音文字）用詞界比**：`bill` 只認獨立的 bill，不認 Billing、ebill、bill2；`11` 不認 2011
+ *   - **中日韓文字沒有分詞，用「連續出現」比**：`帳單` 認「電子帳單」也認「帳單分期」。可保證的範圍只到「這串字連續出現」，
+ *     Gmail 自己的中文斷詞可能比這更嚴或更寬；Gmail 已先用同一個條件篩過整串，所以只影響同一串裡的其他信
+ * 不認得（ok:false）：括號、大括號、引號沒配對；空分組 `()`／`{}`／`""`；OR／AND 放在開頭、結尾或連著寫；
+ *   `-` 後面空白或連兩個；含 `:`（subject:、from: 這類運算子）、`*`、`~`、`+詞`、AROUND；整個詞沒有任何字母數字
+ */
+var GMAIL_SUBJECT_CJK_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+var GMAIL_SUBJECT_ALNUM_RE = /[\p{L}\p{N}]/u;
+/** 主旨／關鍵字正規化：NFKC、小寫、符號當分隔、連續空白一格 */
+function gmailSubjectNormalize_(s) {
+  var t = String(s == null ? '' : s);
+  try { t = t.normalize('NFKC'); } catch (err) {}
+  return t.toLowerCase().replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ').trim();
+}
+/** 拼音文字的字母數字（詞界用）：字母數字、但不是中日韓文字 */
+function gmailSubjectWordChar_(ch) {
+  return !!ch && GMAIL_SUBJECT_ALNUM_RE.test(ch) && !GMAIL_SUBJECT_CJK_RE.test(ch);
+}
+/** term（已正規化）在 subject（已正規化）裡有沒有出現；兩端是拼音字母數字時要落在詞界上 */
+function gmailSubjectHas_(subject, term) {
+  if (!term) return false;
+  var chars = Array.from(term);
+  var needStart = gmailSubjectWordChar_(chars[0]), needEnd = gmailSubjectWordChar_(chars[chars.length - 1]);
+  for (var at = subject.indexOf(term); at !== -1; at = subject.indexOf(term, at + 1)) {
+    var before = Array.from(subject.slice(0, at)).pop();
+    var after = Array.from(subject.slice(at + term.length))[0];
+    if (needStart && gmailSubjectWordChar_(before)) continue;
+    if (needEnd && gmailSubjectWordChar_(after)) continue;
+    return true;
+  }
+  return false;
+}
+/**
+ * 把 subject_kw 解析成樹：{ ok:true, node } 或 { ok:false, why }。留白＝{ ok:true, node:null }（只靠寄件者）。
+ * node：{ t:'term', v }｜{ t:'not', x }｜{ t:'and', xs }｜{ t:'or', xs }
+ */
+function gmailSubjectParse_(kwExpr) {
+  var src = String(kwExpr == null ? '' : kwExpr).trim();
+  if (!src) return { ok: true, node: null };
+  var tokens = [], i = 0, n = src.length;
+  var fail = function (why) { return { ok: false, why: why }; };
+  while (i < n) {
+    var c = src.charAt(i);
+    if (/\s/.test(c)) { i++; continue; }
+    if (c === '"') {
+      var end = src.indexOf('"', i + 1);
+      if (end === -1) return fail('引號沒配對');
+      var phrase = gmailSubjectNormalize_(src.slice(i + 1, end));
+      if (!phrase) return fail('空的引號 ""');
+      tokens.push({ term: phrase });
+      i = end + 1;
+      continue;
+    }
+    if ('(){}|'.indexOf(c) !== -1) { tokens.push({ op: c === '|' ? 'OR' : c }); i++; continue; }
+    if (c === '-') {
+      var next = src.charAt(i + 1);
+      if (!next || /\s/.test(next) || next === '-' || ')}|'.indexOf(next) !== -1) return fail('「-」後面要緊接著詞或括號');
+      tokens.push({ op: '-' }); i++;
+      continue;
+    }
+    var m = /^[^\s(){}|"]+/.exec(src.slice(i));
+    var word = m[0];
+    i += word.length;
+    if (word === 'OR') { tokens.push({ op: 'OR' }); continue; }
+    if (word === 'AND') { tokens.push({ op: 'AND' }); continue; }
+    if (word === 'AROUND' || /[:*~]/.test(word) || word.charAt(0) === '+') return fail('「' + word + '」是不支援的搜尋語法');
+    var norm = gmailSubjectNormalize_(word);
+    if (!norm) return fail('「' + word + '」沒有任何字母或數字');
+    tokens.push({ term: norm });
+  }
+  var p = 0;
+  var isEnd = function (close) { return p >= tokens.length || tokens[p].op === close; };
+  var parseSeq = function (close) {          // 一串 AND 起來的 orTerm，遇到 close 停
+    var xs = [];
+    while (!isEnd(close)) {
+      if (tokens[p].op === 'AND') {
+        if (!xs.length) throw new Error('AND 不能放在開頭');
+        p++;
+        if (isEnd(close) || tokens[p].op === 'AND' || tokens[p].op === 'OR') throw new Error('AND 後面要接詞');
+      }
+      xs.push(parseOr(close));
+    }
+    if (!xs.length) throw new Error('空的分組');
+    return xs.length === 1 ? xs[0] : { t: 'and', xs: xs };
+  };
+  var parseOr = function (close) {
+    var xs = [parseUnary(close)];
+    while (!isEnd(close) && tokens[p].op === 'OR') {
+      p++;
+      xs.push(parseUnary(close));
+    }
+    return xs.length === 1 ? xs[0] : { t: 'or', xs: xs };
+  };
+  var parseUnary = function (close) {
+    if (isEnd(close)) throw new Error('OR 或「-」後面要接詞');
+    var tk = tokens[p++];
+    if (tk.term) return { t: 'term', v: tk.term };
+    if (tk.op === '-') {
+      if (isEnd(close) || tokens[p].op === '-') throw new Error('「-」後面要接詞');
+      return { t: 'not', x: parseUnary(close) };
+    }
+    if (tk.op === '(') {
+      var inner = parseSeq(')');
+      if (p >= tokens.length) throw new Error('括號沒配對');
+      p++;
+      return inner;
+    }
+    if (tk.op === '{') {                     // {a b c}＝其一即可
+      var xs = [];
+      while (!isEnd('}')) {
+        if (tokens[p].op === 'OR' || tokens[p].op === 'AND') throw new Error('{ } 裡不支援 OR／AND');
+        xs.push(parseUnary('}'));
+      }
+      if (p >= tokens.length) throw new Error('大括號沒配對');
+      if (!xs.length) throw new Error('空的大括號 {}');
+      p++;
+      return xs.length === 1 ? xs[0] : { t: 'or', xs: xs };
+    }
+    if (tk.op === 'OR') throw new Error('OR 不能放在開頭或連著寫');
+    if (tk.op === 'AND') throw new Error('AND 不能放在開頭或連著寫');
+    throw new Error('括號沒配對');
+  };
+  try {
+    var node = parseSeq(null);
+    if (p < tokens.length) throw new Error('括號沒配對');
+    return { ok: true, node: node };
+  } catch (err) {
+    return fail(err.message);
+  }
+}
+function gmailSubjectEval_(node, subject) {
+  if (node.t === 'term') return gmailSubjectHas_(subject, node.v);
+  if (node.t === 'not') return !gmailSubjectEval_(node.x, subject);
+  if (node.t === 'and') return node.xs.every(function (x) { return gmailSubjectEval_(x, subject); });
+  return node.xs.some(function (x) { return gmailSubjectEval_(x, subject); });
+}
+/** 留白回 true（只靠寄件者）；解析不了回 false（看不懂就不處理，不確定就不動信） */
+function gmailSubjectMatches_(kwExpr, actual) {
+  var parsed = gmailSubjectParse_(kwExpr);
+  if (!parsed.ok) return false;
+  if (!parsed.node) return true;
+  var subject = ' ' + gmailSubjectNormalize_(actual) + ' ';
+  return gmailSubjectEval_(parsed.node, subject);
 }
 
 /** rule_id 排序：都是數字就比大小（10 排在 9 後面），否則比字串 */
@@ -476,12 +648,33 @@ function runGmailController_(now) {
  * acc＝{ processed, saved, items }，邊跑邊加（中途丟例外時呼叫端還看得到已處理幾封）；回傳同一個 acc。
  * 問題寫進 notes。不碰封存、彙報與 gmail_last_run，那些由呼叫端決定
  */
-function gmailScanRules_(rules, days, log, done, now, notes, acc) {
+function gmailScanRules_(rules, days, log, done, now, notes, acc, opts) {
   acc = acc || { processed: 0, saved: 0, items: [] };
   var cutoff = now.getTime() - days * 86400000;
   var claimed = {};          // 這一輪已處理的信 → 哪條規則（規則照 rule_id 由小到大跑）
   var labels = {};
+  // 一封信（寄件者已比過、時間已比過）：回 false＝處理失敗（沒記、下次再試）
+  var take = function (rule, thread, msg) {
+    var id = String(msg.getId());
+    // 先看「這一輪是不是別條規則已經拿走」，再看 gmail_log：反過來的話重複命中會被默默略過
+    if (claimed[id] !== undefined) {
+      notes.push(id + ' 同時命中規則 ' + claimed[id] + '、' + rule.rule_id + '，取 ' + claimed[id]);
+      return true;
+    }
+    if (done[id]) return true;
+    claimed[id] = rule.rule_id;
+    var r = gmailProcessMessage_(rule, thread, msg, log, labels, now);
+    if (r.error) { notes.push(id + ' ' + r.error); return false; }
+    if (r.warn) notes.push(id + ' ' + r.warn);
+    done[id] = true;
+    acc.processed++;
+    acc.saved += r.saved;
+    r.item.notify = truthy_(rule.notify);
+    acc.items.push(r.item);
+    return true;
+  };
   rules.forEach(function (rule) {
+    if (opts && opts.all) { gmailScanAllHistory_(rule, opts, now, notes, acc, take); return; }
     var threads;
     try {
       threads = GmailApp.search(gmailRuleQuery_(rule, days), 0, GMAIL_SCAN_MAX);
@@ -492,28 +685,123 @@ function gmailScanRules_(rules, days, log, done, now, notes, acc) {
     if (threads.length >= GMAIL_SCAN_MAX) notes.push('規則 ' + rule.rule_id + ' 命中 ' + GMAIL_SCAN_MAX + ' 串以上，只看了前 ' + GMAIL_SCAN_MAX + ' 串');
     threads.forEach(function (thread) {
       thread.getMessages().forEach(function (msg) {
-        var id = String(msg.getId());
         if (msg.getDate().getTime() < cutoff) return;
         if (!gmailFromMatches_(rule.from, msg.getFrom())) return;
-        // 先看「這一輪是不是別條規則已經拿走」，再看 gmail_log：反過來的話重複命中會被默默略過
-        if (claimed[id] !== undefined) {
-          notes.push(id + ' 同時命中規則 ' + claimed[id] + '、' + rule.rule_id + '，取 ' + claimed[id]);
-          return;
-        }
-        if (done[id]) return;
-        claimed[id] = rule.rule_id;
-        var r = gmailProcessMessage_(rule, thread, msg, log, labels, now);
-        if (r.error) { notes.push(id + ' ' + r.error); return; }
-        if (r.warn) notes.push(id + ' ' + r.warn);
-        done[id] = true;
-        acc.processed++;
-        acc.saved += r.saved;
-        r.item.notify = truthy_(rule.notify);
-        acc.items.push(r.item);
+        take(rule, thread, msg);
       });
     });
   });
   return acc;
+}
+
+/** 全部歷史：一個時間窗命中這麼多串（＝GMAIL_SCAN_MAX）就對半切，直到每窗都少於上限才處理 */
+var GMAIL_HISTORY_MIN_SPLIT_MS = 2000;
+/** 切不動的窗（2 秒內 ≥ 上限串，實務上不會發生）改用 start 分頁，最多翻幾頁 */
+var GMAIL_HISTORY_MAX_PAGES = 50;
+/** 一批最多花多久掃信（毫秒）。GAS 單次執行上限 6 分鐘，留時間給封存掃描、LINE 彙報與回應 */
+var GMAIL_RUN_ALL_BUDGET_MS = 180000;
+/** 時鐘（測試可換）：只用來判斷這一批的時間預算 */
+function gmailClock_() { return Date.now(); }
+
+/**
+ * 全部歷史（ADR-031 後續票）：沒有日期下限，掃完一條規則所有相符的信。
+ *   - 依信件時間切窗，從新到舊：[lo, hi) 查一次；命中 ≥ GMAIL_SCAN_MAX 串就對半切再查，所以每窗拿到的都是完整結果
+ *     （不靠 start 位移翻頁：掃的中途有新信進來或某串多一封時，位移翻頁會漏串）
+ *   - 每封信只在「自己時間落在的那一窗」處理，跨窗的串不會重做；處理照舊走 take（msg_id 去重、寄件者比對）
+ *   - 上限：hi＝opts.before（上一批的游標）或現在；下限沒有（lo＝0）。新進的信晚於 hi，交給排程
+ *   - 時間預算用完、查詢失敗、或有信處理失敗（附件存不進去等）→ acc.complete＝false、acc.next_before＝游標：
+ *     比游標新的信都已處理（或已在 gmail_log），帶著游標再跑一次就接著往舊的掃；重疊的部分由 msg_id 去重
+ *   - 切不動的窗（2 秒內仍 ≥ 上限串）才退回 start 位移翻頁；翻完整窗再查一次核對，列表中途變過就補處理多出來的串、
+ *     這一窗不算掃完（游標涵蓋它，下一批再核對）
+ *   - 只有整段 [0, hi) 都查完、每封都處理成功，才 acc.complete＝true
+ */
+function gmailScanAllHistory_(rule, opts, now, notes, acc, take) {
+  var top = Math.min(opts.before > 0 ? opts.before : now.getTime(), now.getTime());
+  var deadline = opts.deadline;
+  var retryBefore = 0;       // 有信處理失敗的最新那一窗的 hi：下一批至少要從這裡重掃
+  acc.complete = true;
+  acc.next_before = null;
+  acc.windows = 0;
+  var stop = function (hi) { acc.complete = false; acc.next_before = Math.max(hi, retryBefore); };
+  if (!gmailRuleBaseQuery_(rule)) {          // 不該發生（gmailActiveRules_ 已擋），擋第二次：絕不查全信箱
+    notes.push('規則 ' + rule.rule_id + ' 寄件者與主旨關鍵字都是空的，沒有查');
+    stop(top);
+    return;
+  }
+  var stack = [[0, top]];    // 後進先出：先推舊的一半、再推新的一半 → 由新到舊
+  // 切不動的窗才用：start 位移把整窗翻完（第一頁已查過）
+  var allPages = function (q, threads) {
+    for (var page = 1; threads.length >= page * GMAIL_SCAN_MAX; page++) {
+      if (page >= GMAIL_HISTORY_MAX_PAGES) throw new Error('同一個時間窗超過 ' + (page * GMAIL_SCAN_MAX) + ' 串');
+      threads = threads.concat(GmailApp.search(q, page * GMAIL_SCAN_MAX, GMAIL_SCAN_MAX));
+    }
+    return threads;
+  };
+  // 處理一窗的串（每封只在自己時間落在的那一窗）；時間到回 false
+  var processThreads = function (threads, lo, hi) {
+    for (var i = 0; i < threads.length; i++) {
+      if (gmailClock_() >= deadline) return false;
+      var thread = threads[i];
+      var failed = false;
+      thread.getMessages().forEach(function (msg) {
+        var t = msg.getDate().getTime();
+        if (t >= hi || (lo > 0 && t < lo)) return;          // 不是這一窗的（別窗會處理）
+        if (!gmailFromMatches_(rule.from, msg.getFrom())) return;
+        if (!gmailSubjectMatches_(rule.subject_kw, msg.getSubject())) return;   // 同串裡主旨不符的信不處理
+        if (!take(rule, thread, msg)) failed = true;
+      });
+      if (failed) retryBefore = Math.max(retryBefore, hi);
+    }
+    return true;
+  };
+  var idsOf = function (threads) {
+    var ids = {}, dup = false;
+    threads.forEach(function (t) { var id = String(t.getId()); if (ids[id]) dup = true; ids[id] = true; });
+    return { ids: ids, dup: dup };
+  };
+  while (stack.length) {
+    var w = stack.pop(), lo = w[0], hi = w[1];
+    if (gmailClock_() >= deadline) { stop(hi); return; }
+    var q = gmailRuleRangeQuery_(rule, lo, hi);
+    var threads, paged = false;
+    try {
+      threads = GmailApp.search(q, 0, GMAIL_SCAN_MAX);
+      if (threads.length >= GMAIL_SCAN_MAX && hi - lo > GMAIL_HISTORY_MIN_SPLIT_MS) {
+        var mid = lo === 0 ? Math.floor(hi / 2) : lo + Math.floor((hi - lo) / 2);
+        stack.push([lo, mid]);
+        stack.push([mid, hi]);
+        continue;
+      }
+      paged = threads.length >= GMAIL_SCAN_MAX;
+      if (paged) threads = allPages(q, threads);
+    } catch (err) {
+      notes.push('規則 ' + rule.rule_id + ' 查詢失敗（' + String(err && err.message || err) + '），這批先停');
+      stop(hi);
+      return;
+    }
+    acc.windows++;
+    if (!processThreads(threads, lo, hi)) { stop(hi); return; }
+    if (!paged) continue;
+    // start 位移翻頁時信箱若在變（某串多一封新回覆被頂到前面、某串被刪），後面的頁會整個位移而漏串。
+    // 翻完再整窗查一次核對：第一輪有重複、或第二輪多出沒看過的串＝列表在中途變過 →
+    // 先把多出來的串處理掉，這一窗不算掃完（游標涵蓋它，下一批再核對一次；重疊由 msg_id 去重）
+    var first = idsOf(threads), again;
+    try {
+      again = allPages(q, GmailApp.search(q, 0, GMAIL_SCAN_MAX));
+    } catch (err2) {
+      notes.push('規則 ' + rule.rule_id + ' 查詢失敗（' + String(err2 && err2.message || err2) + '），這批先停');
+      stop(hi);
+      return;
+    }
+    var second = idsOf(again);
+    var extra = again.filter(function (t) { return !first.ids[String(t.getId())]; });
+    if (first.dup || second.dup || extra.length) {
+      notes.push('規則 ' + rule.rule_id + ' 同一個時間窗超過 ' + GMAIL_SCAN_MAX + ' 串、翻頁中途信箱有變動，這一窗下一批再核對一次');
+      retryBefore = Math.max(retryBefore, hi);
+      if (!processThreads(extra, lo, hi)) { stop(hi); return; }
+    }
+  }
+  if (retryBefore) { acc.complete = false; acc.next_before = retryBefore; }
 }
 
 /**
@@ -1127,20 +1415,39 @@ function gmailArchiveSet_(caller, live) {
  *   - LINE 彙報（ADR-031 #3／D-6）：放鎖後才推，標頭「▶️ 手動執行｜{規則名}｜近 N 天」，分組、去向與 notify 規則沿用
  *     gmailDigestText_；收件群組同排程（啟用＋notify_gmail）。0 封且沒有封存失敗＝不推（D-8）。
  *     推播失敗只進 notes，不讓整次執行報失敗
+ *   - 全部歷史（days＝'all'，後續票）：沒有日期下限，其餘（只跑這條、去重、共用鎖、封存掃描、彙報）全部照舊。
+ *     一批最多掃 GMAIL_RUN_ALL_BUDGET_MS；沒掃完回 complete:false＋next_before（游標，毫秒），
+ *     前端帶 before＝next_before 再按一次接著掃。游標不存任何地方（不新增永久資料、不排背景工作）；
+ *     before 只收正整數而且不晚於現在，只能縮小範圍。3／7／30 天不收 before，回傳也不多欄位
  */
+/** 續跑游標：正整數毫秒、轉得成有效的 Date、不晚於現在（容許 1 分鐘時鐘差） */
+function gmailCursorValid_(cursor) {
+  return typeof cursor === 'number' && isFinite(cursor) && cursor > 0 && Math.floor(cursor) === cursor &&
+    cursor <= Date.now() + 60000 && !isNaN(new Date(cursor).getTime());
+}
 var GMAIL_RUN_DAYS = [3, 7, 30];
-function gmailRunRule_(caller, ruleId, days) {
+var GMAIL_RUN_ALL = 'all';
+function gmailRunRule_(caller, ruleId, days, before) {
   var forbidden = gmailForbidden_(caller, 'gmailRunRule');
   if (forbidden) return forbidden;
   var id = gmailTrim_(ruleId);
-  var n = typeof days === 'number' ? days : (/^\d+$/.test(gmailTrim_(days)) ? Number(gmailTrim_(days)) : NaN);
-  var input = 'gmailRunRule ' + (id || '（沒有 rule_id）') + '｜' + (isNaN(n) ? gmailTrim_(days) : n) + ' 天';
+  var all = days === GMAIL_RUN_ALL;
+  var n = all ? GMAIL_RUN_ALL : typeof days === 'number' ? days : (/^\d+$/.test(gmailTrim_(days)) ? Number(gmailTrim_(days)) : NaN);
+  var hasBefore = !(before === undefined || before === null || before === '');
+  var cursor = hasBefore ? (typeof before === 'number' ? before : (/^\d+$/.test(gmailTrim_(before)) ? Number(gmailTrim_(before)) : NaN)) : 0;
+  // 游標先驗證、再轉成時間或寫進 logs：超出 Date 範圍的有限數值（例如 9e15）轉 ISO 會丟例外
+  var cursorOk = !hasBefore || gmailCursorValid_(cursor);
+  var input = 'gmailRunRule ' + (id || '（沒有 rule_id）') + '｜' + (all ? '全部歷史' : (isNaN(n) ? gmailTrim_(days) : n) + ' 天') +
+    (all && hasBefore && cursorOk ? '（續：' + new Date(cursor).toISOString() + ' 之前）' : '');
   var reject = function (code, why, extra) {
     try { logTransaction_(GMAIL_LOG_SOURCE, '失敗', input, why, '', '', caller.line_id); } catch (err) {}
     return Object.assign({ error: code }, extra || {});
   };
   if (!id) return reject('missing_rule_id', '沒有 rule_id', { permanent: true });
-  if (GMAIL_RUN_DAYS.indexOf(n) === -1) return reject('invalid_days', '天數只收 ' + GMAIL_RUN_DAYS.join('／'), { permanent: true });
+  if (!all && GMAIL_RUN_DAYS.indexOf(n) === -1) return reject('invalid_days', '天數只收 ' + GMAIL_RUN_DAYS.join('／') + '／全部歷史', { permanent: true });
+  if (hasBefore && (!all || !cursorOk)) {
+    return reject('invalid_cursor', '續跑游標不對（只有全部歷史收、要正整數毫秒且不晚於現在）', { permanent: true });
+  }
 
   var read = gmailRulesRead_();
   if (read.error) return reject(read.error, '讀不到 ' + GMAIL_RULES_SHEET);
@@ -1152,6 +1459,14 @@ function gmailRunRule_(caller, ruleId, days) {
   var ok = gmailActiveRules_(read.rules, checkNotes).filter(function (r) { return gmailTrim_(r.rule_id) === id; })[0];
   var mine = checkNotes.filter(function (t) { return t.indexOf('規則 ' + id + ' ') === 0; });
   if (!ok) return reject('rule_invalid', '規則沒通過檢查', { permanent: true, notes: mine });
+  // 全部歷史逐封比主旨：subject_kw 有看不懂的寫法就整條不跑（不問 Gmail、不拿鎖），講清楚哪裡看不懂
+  if (all) {
+    var kwParsed = gmailSubjectParse_(rule.subject_kw);
+    if (!kwParsed.ok) {
+      return reject('unsupported_subject_kw', '主旨關鍵字全部歷史看不懂：' + kwParsed.why,
+        { permanent: true, notes: ['規則 ' + id + ' 主旨關鍵字有全部歷史不支援的寫法（' + kwParsed.why + '），沒有執行'] });
+    }
+  }
 
   var log = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(GMAIL_LOG_SHEET);
   if (!log || !sheetHeaders_(log).length) return reject('no_log_sheet', '沒有 ' + GMAIL_LOG_SHEET + ' 分頁');
@@ -1163,7 +1478,9 @@ function gmailRunRule_(caller, ruleId, days) {
   var acc = { processed: 0, saved: 0, items: [] };
   var sweep = { byId: {}, archived: 0, dry_run: 0, skipped: 0, failed: 0, live: false, notes: [] };
   try {
-    gmailScanRules_([ok], n, log, gmailLogIds_(log), now, notes, acc);   // 鎖內才讀 gmail_log：去重看的是最新的
+    var scanOpts = all ? { all: true, before: cursor, deadline: gmailClock_() + GMAIL_RUN_ALL_BUDGET_MS } : null;
+    gmailScanRules_([ok], all ? 0 : n, log, gmailLogIds_(log), now, notes, acc, scanOpts);   // 鎖內才讀 gmail_log：去重看的是最新的
+    if (all && !acc.complete) notes.push('還沒掃完：' + taipeiDateKey_(new Date(acc.next_before)) + '（含）以前的信還沒看完，再按「繼續掃」接著掃');
     try { sweep = gmailArchiveSweep_(log, read.rules, now, id); }
     catch (err) { notes.push('封存掃描失敗（' + String(err && err.message || err) + '），信都已記錄，下一輪排程再掃'); }
     (sweep.notes || []).forEach(function (t) { notes.push(t); });
@@ -1176,7 +1493,7 @@ function gmailRunRule_(caller, ruleId, days) {
   }
   var pushNotes = [];          // 推播成敗也進 logs（ADR-026 D-7b），不存訊息內容
   if (acc.items.length || sweep.failed) {
-    try { gmailPushDigest_(gmailRunRuleDigest_(acc.items, ok, n, now, sweep), pushNotes); }
+    try { gmailPushDigest_(gmailRunRuleDigest_(acc.items, ok, n, now, sweep, all ? !!acc.complete : true), pushNotes); }
     catch (err) { pushNotes.push('彙報沒有推（' + String(err && err.message || err) + '）'); }
     pushNotes.forEach(function (t) { notes.push(t); });
   }
@@ -1186,9 +1503,10 @@ function gmailRunRule_(caller, ruleId, days) {
     if (sweep.dry_run) fate.push('預演 ' + sweep.dry_run);
     if (sweep.skipped) fate.push('跳過 ' + sweep.skipped);
     if (sweep.failed) fate.push('封存失敗 ' + sweep.failed);
-    logTransaction_(GMAIL_LOG_SOURCE, '成功', input, '處理 ' + acc.processed + ' 封' + (fate.length ? '，' + fate.join('／') : ''), pushNotes.join('｜'), '', caller.line_id);
+    logTransaction_(GMAIL_LOG_SOURCE, '成功', input, '處理 ' + acc.processed + ' 封' + (fate.length ? '，' + fate.join('／') : '') +
+      (all ? (acc.complete ? '，全部歷史已掃完' : '，未掃完（游標 ' + (gmailCursorValid_(acc.next_before) ? new Date(acc.next_before).toISOString() : String(acc.next_before)) + '）') : ''), pushNotes.join('｜'), '', caller.line_id);
   } catch (err) {}
-  return {
+  var res = {
     success: true, rule_id: id, source_name: gmailTrim_(ok.source_name), days: n,
     processed: acc.processed, saved: acc.saved, notes: notes,
     archive: { live: !!sweep.live, archived: sweep.archived || 0, dry_run: sweep.dry_run || 0,
@@ -1200,11 +1518,14 @@ function gmailRunRule_(caller, ruleId, days) {
                requested_inbox_action: it.requested_inbox_action, inbox_action_status: it.inbox_action_status };
     })
   };
+  if (all) { res.complete = !!acc.complete; res.next_before = acc.complete ? null : acc.next_before; }
+  return res;
 }
 
-/** ▶️ 手動執行的 LINE 彙報文字：只換標頭，其餘同排程彙報（ADR-031 D-6） */
-function gmailRunRuleDigest_(items, rule, days, now, sweep) {
-  var title = '▶️ 手動執行｜' + (gmailTrim_(rule.source_name) || ('規則 ' + gmailTrim_(rule.rule_id))) + '｜近 ' + days + ' 天';
+/** ▶️ 手動執行的 LINE 彙報文字：只換標頭，其餘同排程彙報（ADR-031 D-6）。全部歷史沒掃完的那批標「未掃完」 */
+function gmailRunRuleDigest_(items, rule, days, now, sweep, complete) {
+  var span = days === GMAIL_RUN_ALL ? '全部歷史' + (complete === false ? '（未掃完）' : '') : '近 ' + days + ' 天';
+  var title = '▶️ 手動執行｜' + (gmailTrim_(rule.source_name) || ('規則 ' + gmailTrim_(rule.rule_id))) + '｜' + span;
   return gmailDigestText_(items, taipeiDateKey_(now), sweep, title);
 }
 
