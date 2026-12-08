@@ -92,77 +92,154 @@ function gmailRuleRangeQuery_(rule, lo, hi) {
 /**
  * 一封信的主旨符不符合規則的 subject_kw（全部歷史逐封確認用）。
  * Gmail 搜尋是「串裡有一封符合就回整串」：同一串裡可能有同寄件者、主旨不符的信，不能跟著處理。
- * subject_kw 照原樣放進 Gmail 的 subject:(…)，所以這裡照 Gmail 搜尋語法的語意比：
+ * subject_kw 照原樣放進 Gmail 的 subject:(…)。這裡**不是**完整的 Gmail 搜尋語法，只認下面這個子集，
+ * 認得的部分照 Gmail 的語意比；看不懂的一律不放行（gmailSubjectParse_ 回 ok:false，全部歷史整條規則不跑）：
  *   - 空白分隔＝都要有（AND，大寫 AND 可寫可不寫）；`a OR b`／`a | b`／`{a b}`＝其一即可
- *   - `-詞`＝不能有；"片語"＝整段要連在一起；`( … )` 分組
- *   - 不分大小寫、連續空白視為一格；中文沒有分詞，一律用「包含」比（比 Gmail 的整詞比對寬一點，但 Gmail 已先篩過整串）
- * 留白回 true（只靠寄件者）。括號、引號沒配對 → 回 false（看不懂就不處理，不確定就不動信）
+ *   - `-詞`／`-(…)`／`-"片語"`＝不能有（跟「要有」用同一套比對）；"片語"＝這幾個詞要依序相連；`( … )` 分組
+ *   - 正規化：NFKC（全形轉半形）、不分大小寫；字母數字以外的符號（標點、【】、#、- 等）當分隔，跟 Gmail 一樣
+ *   - **英文／數字（含其他拼音文字）用詞界比**：`bill` 只認獨立的 bill，不認 Billing、ebill、bill2；`11` 不認 2011
+ *   - **中日韓文字沒有分詞，用「連續出現」比**：`帳單` 認「電子帳單」也認「帳單分期」。可保證的範圍只到「這串字連續出現」，
+ *     Gmail 自己的中文斷詞可能比這更嚴或更寬；Gmail 已先用同一個條件篩過整串，所以只影響同一串裡的其他信
+ * 不認得（ok:false）：括號、大括號、引號沒配對；空分組 `()`／`{}`／`""`；OR／AND 放在開頭、結尾或連著寫；
+ *   `-` 後面空白或連兩個；含 `:`（subject:、from: 這類運算子）、`*`、`~`、`+詞`、AROUND；整個詞沒有任何字母數字
  */
-function gmailSubjectMatches_(kwExpr, actual) {
-  var src = String(kwExpr == null ? '' : kwExpr).trim();
-  if (!src) return true;
-  var subject = ' ' + String(actual == null ? '' : actual).toLowerCase().replace(/\s+/g, ' ') + ' ';
-  var tokens = [], m, re = /\s*("([^"]*)"?|[(){}|]|-|[^\s(){}|"]+)/g, bad = false;
-  while ((m = re.exec(src)) && m[0].trim() !== '') {
-    var t = m[1];
-    if (t.charAt(0) === '"') {
-      if (t.length < 2 || t.charAt(t.length - 1) !== '"') bad = true;
-      tokens.push({ word: (m[2] || '').toLowerCase().replace(/\s+/g, ' ').trim() });
-    } else if (t === '|' || t.toUpperCase() === 'OR') tokens.push({ op: 'OR' });
-    else if (t.toUpperCase() === 'AND') continue;
-    else if ('(){}-'.indexOf(t) !== -1) tokens.push({ op: t });
-    else tokens.push({ word: t.toLowerCase() });
+var GMAIL_SUBJECT_CJK_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+var GMAIL_SUBJECT_ALNUM_RE = /[\p{L}\p{N}]/u;
+/** 主旨／關鍵字正規化：NFKC、小寫、符號當分隔、連續空白一格 */
+function gmailSubjectNormalize_(s) {
+  var t = String(s == null ? '' : s);
+  try { t = t.normalize('NFKC'); } catch (err) {}
+  return t.toLowerCase().replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ').trim();
+}
+/** 拼音文字的字母數字（詞界用）：字母數字、但不是中日韓文字 */
+function gmailSubjectWordChar_(ch) {
+  return !!ch && GMAIL_SUBJECT_ALNUM_RE.test(ch) && !GMAIL_SUBJECT_CJK_RE.test(ch);
+}
+/** term（已正規化）在 subject（已正規化）裡有沒有出現；兩端是拼音字母數字時要落在詞界上 */
+function gmailSubjectHas_(subject, term) {
+  if (!term) return false;
+  var chars = Array.from(term);
+  var needStart = gmailSubjectWordChar_(chars[0]), needEnd = gmailSubjectWordChar_(chars[chars.length - 1]);
+  for (var at = subject.indexOf(term); at !== -1; at = subject.indexOf(term, at + 1)) {
+    var before = Array.from(subject.slice(0, at)).pop();
+    var after = Array.from(subject.slice(at + term.length))[0];
+    if (needStart && gmailSubjectWordChar_(before)) continue;
+    if (needEnd && gmailSubjectWordChar_(after)) continue;
+    return true;
   }
-  if (bad) return false;
-  var i = 0;
-  var has = function (w) { return w === '' || subject.indexOf(w) !== -1; };
-  // andList := orTerm+（遇到 close 停）；orTerm := unary (OR unary)*；unary := '-'* primary
-  var andList = function (close) {
-    var ok = true, any = false;
-    while (i < tokens.length && tokens[i].op !== close) {
-      if (tokens[i].op === ')' || tokens[i].op === '}') throw new Error('unbalanced');
-      var v = orTerm(close);
-      if (v === null) continue;
-      ok = ok && v; any = true;
+  return false;
+}
+/**
+ * 把 subject_kw 解析成樹：{ ok:true, node } 或 { ok:false, why }。留白＝{ ok:true, node:null }（只靠寄件者）。
+ * node：{ t:'term', v }｜{ t:'not', x }｜{ t:'and', xs }｜{ t:'or', xs }
+ */
+function gmailSubjectParse_(kwExpr) {
+  var src = String(kwExpr == null ? '' : kwExpr).trim();
+  if (!src) return { ok: true, node: null };
+  var tokens = [], i = 0, n = src.length;
+  var fail = function (why) { return { ok: false, why: why }; };
+  while (i < n) {
+    var c = src.charAt(i);
+    if (/\s/.test(c)) { i++; continue; }
+    if (c === '"') {
+      var end = src.indexOf('"', i + 1);
+      if (end === -1) return fail('引號沒配對');
+      var phrase = gmailSubjectNormalize_(src.slice(i + 1, end));
+      if (!phrase) return fail('空的引號 ""');
+      tokens.push({ term: phrase });
+      i = end + 1;
+      continue;
     }
-    if (close) { if (i >= tokens.length) throw new Error('unbalanced'); i++; }
-    return any ? ok : true;
-  };
-  var orTerm = function (close) {
-    var v = unary(close);
-    while (i < tokens.length && tokens[i].op === 'OR') {
-      i++;
-      var w = unary(close);
-      v = v === null ? w : (w === null ? v : (v || w));
+    if ('(){}|'.indexOf(c) !== -1) { tokens.push({ op: c === '|' ? 'OR' : c }); i++; continue; }
+    if (c === '-') {
+      var next = src.charAt(i + 1);
+      if (!next || /\s/.test(next) || next === '-' || ')}|'.indexOf(next) !== -1) return fail('「-」後面要緊接著詞或括號');
+      tokens.push({ op: '-' }); i++;
+      continue;
     }
-    return v;
-  };
-  var unary = function (close) {
-    if (i >= tokens.length || tokens[i].op === close) return null;
-    var tk = tokens[i++];
-    if (tk.op === '-') { var x = unary(close); return x === null ? null : !x; }
-    if (tk.op === '(') return andList(')');
-    if (tk.op === '{') {                      // {a b c}＝其一即可
-      var anyHit = false, seen = false;
-      while (i < tokens.length && tokens[i].op !== '}') {
-        if (tokens[i].op === 'OR') { i++; continue; }
-        var y = unary('}');
-        if (y !== null) { seen = true; anyHit = anyHit || y; }
+    var m = /^[^\s(){}|"]+/.exec(src.slice(i));
+    var word = m[0];
+    i += word.length;
+    if (word === 'OR') { tokens.push({ op: 'OR' }); continue; }
+    if (word === 'AND') { tokens.push({ op: 'AND' }); continue; }
+    if (word === 'AROUND' || /[:*~]/.test(word) || word.charAt(0) === '+') return fail('「' + word + '」是不支援的搜尋語法');
+    var norm = gmailSubjectNormalize_(word);
+    if (!norm) return fail('「' + word + '」沒有任何字母或數字');
+    tokens.push({ term: norm });
+  }
+  var p = 0;
+  var isEnd = function (close) { return p >= tokens.length || tokens[p].op === close; };
+  var parseSeq = function (close) {          // 一串 AND 起來的 orTerm，遇到 close 停
+    var xs = [];
+    while (!isEnd(close)) {
+      if (tokens[p].op === 'AND') {
+        if (!xs.length) throw new Error('AND 不能放在開頭');
+        p++;
+        if (isEnd(close) || tokens[p].op === 'AND' || tokens[p].op === 'OR') throw new Error('AND 後面要接詞');
       }
-      if (i >= tokens.length) throw new Error('unbalanced');
-      i++;
-      return seen ? anyHit : null;
+      xs.push(parseOr(close));
     }
-    if (tk.op === 'OR') return null;          // 開頭或連續的 OR：當沒寫
-    if (tk.op) throw new Error('unbalanced');
-    return has(tk.word);
+    if (!xs.length) throw new Error('空的分組');
+    return xs.length === 1 ? xs[0] : { t: 'and', xs: xs };
+  };
+  var parseOr = function (close) {
+    var xs = [parseUnary(close)];
+    while (!isEnd(close) && tokens[p].op === 'OR') {
+      p++;
+      xs.push(parseUnary(close));
+    }
+    return xs.length === 1 ? xs[0] : { t: 'or', xs: xs };
+  };
+  var parseUnary = function (close) {
+    if (isEnd(close)) throw new Error('OR 或「-」後面要接詞');
+    var tk = tokens[p++];
+    if (tk.term) return { t: 'term', v: tk.term };
+    if (tk.op === '-') {
+      if (isEnd(close) || tokens[p].op === '-') throw new Error('「-」後面要接詞');
+      return { t: 'not', x: parseUnary(close) };
+    }
+    if (tk.op === '(') {
+      var inner = parseSeq(')');
+      if (p >= tokens.length) throw new Error('括號沒配對');
+      p++;
+      return inner;
+    }
+    if (tk.op === '{') {                     // {a b c}＝其一即可
+      var xs = [];
+      while (!isEnd('}')) {
+        if (tokens[p].op === 'OR' || tokens[p].op === 'AND') throw new Error('{ } 裡不支援 OR／AND');
+        xs.push(parseUnary('}'));
+      }
+      if (p >= tokens.length) throw new Error('大括號沒配對');
+      if (!xs.length) throw new Error('空的大括號 {}');
+      p++;
+      return xs.length === 1 ? xs[0] : { t: 'or', xs: xs };
+    }
+    if (tk.op === 'OR') throw new Error('OR 不能放在開頭或連著寫');
+    if (tk.op === 'AND') throw new Error('AND 不能放在開頭或連著寫');
+    throw new Error('括號沒配對');
   };
   try {
-    var result = andList(null);
-    return i >= tokens.length ? result : false;
+    var node = parseSeq(null);
+    if (p < tokens.length) throw new Error('括號沒配對');
+    return { ok: true, node: node };
   } catch (err) {
-    return false;
+    return fail(err.message);
   }
+}
+function gmailSubjectEval_(node, subject) {
+  if (node.t === 'term') return gmailSubjectHas_(subject, node.v);
+  if (node.t === 'not') return !gmailSubjectEval_(node.x, subject);
+  if (node.t === 'and') return node.xs.every(function (x) { return gmailSubjectEval_(x, subject); });
+  return node.xs.some(function (x) { return gmailSubjectEval_(x, subject); });
+}
+/** 留白回 true（只靠寄件者）；解析不了回 false（看不懂就不處理，不確定就不動信） */
+function gmailSubjectMatches_(kwExpr, actual) {
+  var parsed = gmailSubjectParse_(kwExpr);
+  if (!parsed.ok) return false;
+  if (!parsed.node) return true;
+  var subject = ' ' + gmailSubjectNormalize_(actual) + ' ';
+  return gmailSubjectEval_(parsed.node, subject);
 }
 
 /** rule_id 排序：都是數字就比大小（10 排在 9 後面），否則比字串 */
@@ -1382,6 +1459,14 @@ function gmailRunRule_(caller, ruleId, days, before) {
   var ok = gmailActiveRules_(read.rules, checkNotes).filter(function (r) { return gmailTrim_(r.rule_id) === id; })[0];
   var mine = checkNotes.filter(function (t) { return t.indexOf('規則 ' + id + ' ') === 0; });
   if (!ok) return reject('rule_invalid', '規則沒通過檢查', { permanent: true, notes: mine });
+  // 全部歷史逐封比主旨：subject_kw 有看不懂的寫法就整條不跑（不問 Gmail、不拿鎖），講清楚哪裡看不懂
+  if (all) {
+    var kwParsed = gmailSubjectParse_(rule.subject_kw);
+    if (!kwParsed.ok) {
+      return reject('unsupported_subject_kw', '主旨關鍵字全部歷史看不懂：' + kwParsed.why,
+        { permanent: true, notes: ['規則 ' + id + ' 主旨關鍵字有全部歷史不支援的寫法（' + kwParsed.why + '），沒有執行'] });
+    }
+  }
 
   var log = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(GMAIL_LOG_SHEET);
   if (!log || !sheetHeaders_(log).length) return reject('no_log_sheet', '沒有 ' + GMAIL_LOG_SHEET + ' 分頁');

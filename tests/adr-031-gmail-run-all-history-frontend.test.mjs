@@ -6,7 +6,7 @@
  *  - 送 days:'all'、trigger:'manual'；第一批不帶游標
  *  - 雲端回 complete:false：畫面寫「還沒掃完」＋「繼續掃」，toast 不能說掃完；complete 沒帶也當沒掃完
  *  - 按「繼續掃」帶 before＝上一批的 next_before；只有 complete:true 才顯示「全部歷史已掃完」
- *  - 新錯誤碼 invalid_cursor 講人話
+ *  - 新錯誤碼 invalid_cursor、unsupported_subject_kw 講人話
  *
  * 跑法：npm test
  */
@@ -186,5 +186,13 @@ describe('分批結果', () => {
     e.call('pickGmailRunDays', 'all');
     await e.callRaw('runGmailRule');
     assert.match(html(), /續跑位置不對/);
+  });
+
+  test('unsupported_subject_kw 講人話', async () => {
+    const { e, html } = await openRules({ gmailRunRule: { error: 'unsupported_subject_kw' } });
+    e.call('askGmailRun', '10050');
+    e.call('pickGmailRunDays', 'all');
+    await e.callRaw('runGmailRule');
+    assert.match(html(), /主旨關鍵字有「全部歷史」看不懂的寫法/);
   });
 });

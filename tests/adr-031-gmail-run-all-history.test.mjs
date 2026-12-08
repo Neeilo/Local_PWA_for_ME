@@ -14,6 +14,8 @@
  *   9. 3／7／30 天完全不變：查詢仍是 newer_than、回傳不多 complete 欄位
  *  10. logs 與 LINE 標頭寫「全部歷史」，沒掃完的批標「未掃完」
  *  12. 主旨逐封確認：Gmail 回整串，同寄件者、同時間窗裡主旨不符的那封不能進處理流程；subject_kw 照 Gmail 語法語意比對
+ *  14. 主旨比對不把英文單詞當子字串：bill 不認 Billing（排除條件同一套）；中文只保證連續出現；看不懂或空的語法不放行，
+ *      整條規則回 unsupported_subject_kw、不問 Gmail
  *  13. 游標先驗證再轉時間：超出 Date 範圍的有限數值（9e15 等）回 invalid_cursor，不丟例外、不碰 Gmail
  *  11. 同一個最小時間窗（2 秒內）仍滿 100 串、只能 start 翻頁時，翻頁中途信箱變動（舊串多一封新回覆被頂到最前面、
  *      新信進來、某串被刪）：不漏信、不重複，列表有變的那一批不能說掃完，續跑核對後才 complete:true
@@ -554,6 +556,101 @@ describe('主旨逐封確認（Gmail 回整串，同串裡主旨不符的信不�
     for (const [kw, subject, want] of cases) {
       assert.equal(e.call('gmailSubjectMatches_', kw, subject), want, JSON.stringify([kw, subject]));
     }
+  });
+
+  test('英文詞界：規則 bill 只處理 Actual bill，不處理同寄件者、同時間窗、同串的 Billing reminder', () => {
+    const BILLW = Object.assign({}, BILL, { rule_id: 10071, subject_kw: 'bill' });
+    const t = thread('mixw', [m2('actual', 'Actual bill', daysAgo(400)), m2('billing', 'Billing reminder', daysAgo(400.01))]);
+    const e = env({ rules: [BILLW], threads: [t] });
+    const r = e.run(ADMIN, 10071, 'all');
+    assert.equal(r.success, true, JSON.stringify(r));
+    assert.equal(r.complete, true);
+    assert.deepEqual(r.items.map((x) => x.msg_id), ['actual']);
+    assert.deepEqual(logIds(e), ['actual'], 'Billing reminder 不能進 gmail_log');
+    assert.equal(e.call('gmailSubjectMatches_', 'bill', 'Billing reminder'), false);
+    const again = e.run(ADMIN, 10071, 'all');
+    assert.equal(again.processed, 0);
+    assert.deepEqual(logIds(e), ['actual']);
+  });
+
+  test('排除條件用同一套詞界：-bill 只排除獨立的 bill，不排除 Billing', () => {
+    const e = env();
+    const cases = [
+      ['statement -bill', 'Statement for billing', true],
+      ['statement -bill', 'Statement and bill', false],
+      ['statement -bill', 'Statement (bill)', false],
+      ['statement -"late fee"', 'Statement, late-fee waived', false],
+      ['statement -"late fee"', 'Statement latest fees', true],
+      ['statement -(bill OR ad)', 'Statement ads', true],
+      ['statement -(bill OR ad)', 'Statement AD', false],
+      ['帳單 -廣告', '帳單分期廣告', false],
+      ['帳單 -ad', '帳單 adidas', true],
+      ['帳單 -ad', '帳單 AD 優惠', false]
+    ];
+    for (const [kw, subject, want] of cases) {
+      assert.equal(e.call('gmailSubjectMatches_', kw, subject), want, JSON.stringify([kw, subject]));
+    }
+  });
+
+  test('英文／數字詞界、片語、全形與標點正規化；中文用連續出現比', () => {
+    const e = env();
+    const cases = [
+      ['bill', 'Actual bill', true],
+      ['bill', 'Billing reminder', false],
+      ['bill', 'ebill ready', false],
+      ['bill', 'bill2 ready', false],
+      ['bill', 'Your bill.', true],
+      ['bill', '【bill】11 月', true],
+      ['bill', '11月bill', true],
+      ['BILL', 'your Bill', true],
+      ['ｂｉｌｌ', 'your bill', true],
+      ['bill', 'your ＢＩＬＬ', true],
+      ['11', '2011 年報', false],
+      ['11', '11 月電子帳單', true],
+      ['11', '第11期', true],
+      ['e-bill', 'Your e-bill', true],
+      ['e-bill', 'Your e bill', true],
+      ['e-bill', 'Your ebill', false],
+      ['"monthly statement"', 'Monthly-statement ready', true],
+      ['"monthly statement"', 'monthly statements', false],
+      ['invoice', 'Facture invoicé', false],
+      ['電子帳單', '11 月電子帳單', true],
+      ['帳單', '帳單分期', true],
+      ['帳單', '帳戶', false]
+    ];
+    for (const [kw, subject, want] of cases) {
+      assert.equal(e.call('gmailSubjectMatches_', kw, subject), want, JSON.stringify([kw, subject]));
+    }
+  });
+
+  test('看不懂或空的語法不放行：gmailSubjectParse_ 回 ok:false、比對一律 false', () => {
+    const e = env();
+    const bad = ['()', '{}', '""', '帳單 ()', '帳單 {}', 'OR 帳單', '帳單 OR', '帳單 OR OR 繳費', '帳單 | | 繳費',
+      'AND 帳單', '帳單 AND', '帳單 AND AND 繳費', '帳單 -', '帳單 - 廣告', '帳單 --廣告', '(帳單', '帳單)', '{帳單',
+      '"帳單', 'subject:帳單', 'from:x', '帳*', '~bill', '+bill', 'bill AROUND 3 due', '#', '【】', '{帳單 OR 繳費}'];
+    for (const kw of bad) {
+      const p = e.call('gmailSubjectParse_', kw);
+      assert.equal(p.ok, false, kw);
+      assert.equal(typeof p.why, 'string');
+      assert.equal(e.call('gmailSubjectMatches_', kw, '帳單 繳費 bill 廣告 from x'), false, kw);
+    }
+    assert.equal(e.call('gmailSubjectParse_', '').ok, true);
+    assert.equal(e.call('gmailSubjectParse_', '帳單 OR 繳費').ok, true);
+  });
+
+  test('全部歷史遇到看不懂的主旨關鍵字 → unsupported_subject_kw，不問 Gmail、不拿鎖、不寫 gmail_log；3／7／30 照跑', () => {
+    const ODD = Object.assign({}, BILL, { rule_id: 10072, subject_kw: '帳單 ()' });
+    const t = thread('odd', [m2('o1', '帳單', daysAgo(2))]);
+    let locked = 0;
+    const e = env({ rules: [ODD], threads: [t], overrides: { LockService: { getUserLock: () => ({ tryLock: () => { locked++; return true; }, releaseLock: () => {} }) } } });
+    const r = e.run(ADMIN, 10072, 'all');
+    assert.equal(r.error, 'unsupported_subject_kw', JSON.stringify(r));
+    assert.equal(r.permanent, true);
+    assert.ok(r.notes.some((x) => /空的分組/.test(x)), JSON.stringify(r.notes));
+    assert.deepEqual(e.gmail.queries, []);
+    assert.equal(locked, 0);
+    assert.deepEqual(logIds(e), []);
+    assert.equal(e.run(ADMIN, 10072, 7).error, undefined, '3／7／30 天不受這道檢查影響');
   });
 
   test('3／7／30 天路徑不受影響（本票只改全部歷史）', () => {
