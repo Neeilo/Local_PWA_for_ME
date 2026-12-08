@@ -135,6 +135,7 @@
 | `adr-025-read-state.test.mjs` | 圖書館 | 閱讀狀態三態（後端） |
 | `adr-026-logs.test.mjs` | PWA 同步、管理與設定 | logs 補齊（PWA 改狀態的動作都寫 logs） |
 | `adr-026-mail-archive.test.mjs` | 郵件 | 規則封存、處理彙報、即時內文（後端） |
+| `adr-031-gmail-run-rule.test.mjs` | 郵件 | ▶️ 立即執行一條規則（後端 `gmailRunRule`）：權限、天數只收 3／7／30、只處理指定規則、停用／不存在／沒通過檢查不掃信、與排程共用 user lock（busy、必放鎖）、msg_id 去重、不寫 gmail_last_run、logs 只記規則 id／天數／封數、PWA 路由 |
 | `adr-026-mail-frontend.test.mjs` | 郵件 | 整理報告、純文字閱讀頁、郵件 Widget、封存開關（前端） |
 | `archive-mail.test.mjs` | 管理與設定 | 封存改寄信給管理者 |
 | `build-info.test.mjs` | LINE 入口、發布 | LINE 回覆帶後端發行號；Pages 發布白名單與 sw.js／manifest／index.html 引用的檔案交叉比對 |
