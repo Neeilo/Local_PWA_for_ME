@@ -120,7 +120,7 @@
 | `gmailRuleSet` | `gmail.gs` `gmailRuleSet_` | `record` | `success` | `forbidden`、`rule_not_found`、`empty_query`、`missing_source_name`、`invalid_mail_type`、`invalid_bucket`、`invalid_inbox_action`、`unknown_parser` | 管理者＋feat_gmail | `gmail_rules` | 是 | 是 |
 | `gmailArchiveSet` | `gmail.gs` `gmailArchiveSet_` | `live`（布林） | `success` | `forbidden`、`invalid_value`、`save_failed` | 管理者＋feat_gmail | 指令碼屬性 `gmail_archive_live` | 是 | 是 |
 | `gmailBody` | `gmail.gs` `gmailBody_` | `msg_id` | 即時讀出的純文字內文（不存副本） | `forbidden`、`missing_msg_id` | 管理者＋feat_gmail | 否（讀 Gmail） | 是（不含內文） | 是 |
-| `gmailRunRule` | `gmail.gs` `gmailRunRule_` | `rule_id`、`days`（3／7／30） | `success`、`processed`、`saved`、`items`（逐封摘要，不含內文；`inbox_action_status`＝這次的去向）、`archive`（`live`、`archived`、`dry_run`、`skipped`、`failed`：處理完接著只掃這條規則的封存候選列，照預演／正式開關）、`notes`（含封存失敗） | `forbidden`、`missing_rule_id`、`invalid_days`、`rule_not_found`、`rule_inactive`、`rule_invalid`、`no_log_sheet`、`busy`（排程正在跑）、`run_failed` | 管理者＋feat_gmail | `gmail_log`（含這條規則的去向三欄）、Gmail 標籤、Drive 附件、正式封存時移出收件匣（不寫 `gmail_last_run`） | 是（規則 id、天數、封數與去向數量） | 是 |
+| `gmailRunRule` | `gmail.gs` `gmailRunRule_` | `rule_id`、`days`（3／7／30） | `success`、`processed`、`saved`、`items`（逐封摘要，不含內文；`inbox_action_status`＝這次的去向）、`archive`（`live`、`archived`、`dry_run`、`skipped`、`failed`：處理完接著只掃這條規則的封存候選列，照預演／正式開關）、`notes`（含封存失敗） | `forbidden`、`missing_rule_id`、`invalid_days`、`rule_not_found`、`rule_inactive`、`rule_invalid`、`no_log_sheet`、`busy`（排程正在跑）、`run_failed` | 管理者＋feat_gmail | `gmail_log`（含這條規則的去向三欄）、Gmail 標籤、Drive 附件、正式封存時移出收件匣；有新處理或封存失敗時推 LINE 彙報（標頭「▶️ 手動執行｜規則名｜近 N 天」，群組同排程 `notify_gmail`）（不寫 `gmail_last_run`） | 是（規則 id、天數、封數與去向數量；推播成敗，不存訊息內容） | 是 |
 
 ### 圖書館（收藏）
 

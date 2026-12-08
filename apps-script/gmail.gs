@@ -664,7 +664,7 @@ function gmailMd_(key) {
  * sweep：這一輪「掃一遍」的計數（跳過／失敗／預演含之前沒封成的列）
  */
 var GMAIL_FATE_WORD = { kept: '留下', archived: '已封存', dry_run: '預演', skipped: '跳過', failed: '失敗' };
-function gmailDigestText_(items, day, sweep) {
+function gmailDigestText_(items, day, sweep, title) {
   sweep = sweep || { archived: 0, dry_run: 0, skipped: 0, failed: 0, live: false };
   var entries = [];        // { text, ids }：每一行
   GMAIL_BUCKETS.forEach(function (b) {
@@ -686,7 +686,8 @@ function gmailDigestText_(items, day, sweep) {
   var tail = '\n⚠️ 跳過 ' + (sweep.skipped || 0) + '｜失敗 ' + (sweep.failed || 0);
   if (!sweep.live && sweep.dry_run) tail += '\n（預演中：本來會封存 ' + sweep.dry_run + ' 封）';
 
-  var text = '📬 Gmail 整理 ' + gmailMd_(day) + '（共 ' + items.length + ' 封）';
+  // title：▶️ 手動執行換掉標頭（ADR-031 D-6）；排程不帶，維持原格式
+  var text = (title || '📬 Gmail 整理 ' + gmailMd_(day)) + '（共 ' + items.length + ' 封）';
   var shown = {};
   var reserve = 40 + tail.length;
   for (var i = 0; i < entries.length; i++) {
@@ -1123,7 +1124,9 @@ function gmailArchiveSet_(caller, live) {
  *     掃描失敗只進 notes，不讓整次執行報失敗（信都已記好，下一輪排程會再掃）
  *   - 回傳 archive＝{ live, archived, dry_run, skipped, failed }（本次掃到的這條規則候選列，含先前預演／失敗待重掃的列），
  *     items[].inbox_action_status＝這次的去向（kept／archived／dry_run／skipped／failed；空＝本次沒掃到）
- * 本票不做：LINE 彙報（#3）
+ *   - LINE 彙報（ADR-031 #3／D-6）：放鎖後才推，標頭「▶️ 手動執行｜{規則名}｜近 N 天」，分組、去向與 notify 規則沿用
+ *     gmailDigestText_；收件群組同排程（啟用＋notify_gmail）。0 封且沒有封存失敗＝不推（D-8）。
+ *     推播失敗只進 notes，不讓整次執行報失敗
  */
 var GMAIL_RUN_DAYS = [3, 7, 30];
 function gmailRunRule_(caller, ruleId, days) {
@@ -1171,13 +1174,19 @@ function gmailRunRule_(caller, ruleId, days) {
   } finally {
     lock.releaseLock();
   }
+  var pushNotes = [];          // 推播成敗也進 logs（ADR-026 D-7b），不存訊息內容
+  if (acc.items.length || sweep.failed) {
+    try { gmailPushDigest_(gmailRunRuleDigest_(acc.items, ok, n, now, sweep), pushNotes); }
+    catch (err) { pushNotes.push('彙報沒有推（' + String(err && err.message || err) + '）'); }
+    pushNotes.forEach(function (t) { notes.push(t); });
+  }
   try {
     var fate = [];             // 只記數量（同排程的 logs 寫法），不含主旨與內文
     if (sweep.archived) fate.push('封存 ' + sweep.archived);
     if (sweep.dry_run) fate.push('預演 ' + sweep.dry_run);
     if (sweep.skipped) fate.push('跳過 ' + sweep.skipped);
     if (sweep.failed) fate.push('封存失敗 ' + sweep.failed);
-    logTransaction_(GMAIL_LOG_SOURCE, '成功', input, '處理 ' + acc.processed + ' 封' + (fate.length ? '，' + fate.join('／') : ''), '', '', caller.line_id);
+    logTransaction_(GMAIL_LOG_SOURCE, '成功', input, '處理 ' + acc.processed + ' 封' + (fate.length ? '，' + fate.join('／') : ''), pushNotes.join('｜'), '', caller.line_id);
   } catch (err) {}
   return {
     success: true, rule_id: id, source_name: gmailTrim_(ok.source_name), days: n,
@@ -1191,6 +1200,12 @@ function gmailRunRule_(caller, ruleId, days) {
                requested_inbox_action: it.requested_inbox_action, inbox_action_status: it.inbox_action_status };
     })
   };
+}
+
+/** ▶️ 手動執行的 LINE 彙報文字：只換標頭，其餘同排程彙報（ADR-031 D-6） */
+function gmailRunRuleDigest_(items, rule, days, now, sweep) {
+  var title = '▶️ 手動執行｜' + (gmailTrim_(rule.source_name) || ('規則 ' + gmailTrim_(rule.rule_id))) + '｜近 ' + days + ' 天';
+  return gmailDigestText_(items, taipeiDateKey_(now), sweep, title);
 }
 
 /**
