@@ -218,7 +218,7 @@
 | 主要分頁 | `gmail_rules`、`gmail_log`、`ETC_Data`（歷史，凍結） |
 | 外部服務 | Gmail、Drive、LINE 推播 |
 | 主要副作用 | Gmail 貼標籤、（開啟正式封存時）封存；Drive 存附件；寫 `gmail_log`；推播摘要；寫 logs |
-| 相關測試檔 | `adr-016-controller.test.mjs`、`adr-016-frontend.test.mjs`、`adr-016-probe.test.mjs`、`adr-023-gmail-parsers.test.mjs`、`adr-026-mail-archive.test.mjs`、`adr-026-mail-frontend.test.mjs`、`adr-031-gmail-run-rule.test.mjs`、`adr-031-gmail-run-rule-archive.test.mjs` |
+| 相關測試檔 | `adr-016-controller.test.mjs`、`adr-016-frontend.test.mjs`、`adr-016-probe.test.mjs`、`adr-023-gmail-parsers.test.mjs`、`adr-026-mail-archive.test.mjs`、`adr-026-mail-frontend.test.mjs`、`adr-031-gmail-run-rule.test.mjs`、`adr-031-gmail-run-rule-archive.test.mjs`、`adr-031-gmail-run-rule-line.test.mjs` |
 | 相關 ADR | Gmail 控制員（ADR-016）；Mail 整理 v2 與 logs 補齊（ADR-026，正式封存開關只由專案擁有者在 App 開啟） |
 | 已知限制 | 不得對真實 Gmail 做批次封存或測試性操作；內文與金額不進 logs／performance／fixtures |
 
