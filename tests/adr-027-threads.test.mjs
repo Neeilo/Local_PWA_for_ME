@@ -161,7 +161,7 @@ function env(opts = {}) {
     cache: true, propsWritable: true, extraFiles: ['line-router.gs', 'sheet-guide.gs', 'lab-clip.gs'],
     tokens: { [TOK_ME]: ME, [TOK_DAD]: DAD }, sheets,
     properties: Object.assign({ APIFY_TOKEN: TOKEN }, opts.props || {}),
-    overrides: { UrlFetchApp: n.UrlFetchApp, DriveApp: d.DriveApp, lineReply_: (_t, text) => replies.push(text) }
+    overrides: Object.assign({ UrlFetchApp: n.UrlFetchApp, DriveApp: d.DriveApp, lineReply_: (_t, text) => replies.push(text) }, opts.overrides || {})
   });
   e.call('ensureClipsSheet_');
   e.net = n; e.drive = d; e.replies = replies;
@@ -174,6 +174,22 @@ const say = (e, text, source = LIB()) => e.call('handleLineEvent_', { type: 'mes
 const rows = (e) => e.sheets.clips.toRecords();
 const live = (e) => rows(e).filter((r) => String(r.del).toUpperCase() !== 'TRUE');
 const NOW = new Date(Date.UTC(2026, 10, 13, 4, 0, 0));
+
+/**
+ * 把這個沙盒的「現在」釘在 iso：只換 env 裡 Apps Script 程式看到的 Date，不動共用測試框架。
+ * 為什麼：boot 等出口直接用 new Date() 算「本月」，fixture 卻寫死 NOW（11 月）的用量；
+ * 真實時鐘一跨月，兩邊就對不上（2026-12 起「開機帶閘門現況」在 main 上失敗）。
+ * 有帶參數的 new Date(x) 照常；instanceof 仍認得一般的 Date。
+ */
+function frozenDate(iso) {
+  const ms = Date.parse(iso);
+  const Real = Date;
+  return class FrozenDate extends Real {
+    constructor(...a) { if (a.length) super(...a); else super(ms); }
+    static now() { return ms; }
+    static [Symbol.hasInstance](x) { return x instanceof Real; }
+  };
+}
 const run = (e, now = NOW, budget = 240000) => e.call('runClipsJob_', now, { budgetLeft: () => budget });
 const post = (e, body, tok = TOK_ME) => JSON.parse(e.call('handlePwaSync_', { postData: { contents: JSON.stringify(Object.assign({ token: tok }, body)) } }).body);
 const threadRuns = (e) => e.net.calls.filter((c) => c.url.includes('/acts/architekture~threads-replies-scraper/runs'));
@@ -483,10 +499,23 @@ describe('D-4：當月合計達 US$3 → IG 與 Threads 都暫停；本月強制
     assert.deepEqual([g.usd, g.threads_usd, g.ig_usd, g.paused], [1.2, 0.5, 0.7, false]);
   });
 
-  test('開機：管理者的 clips_usage 帶閘門現況', () => {
-    const e = env({ props: { clips_usage: usage(3.1) } });
+  // 時鐘與 fixture 都釘住：11 月、12 月各跑一次（不看執行當下是幾月）
+  const BOOT_NOWS = [['11 月', '2026-11-13T04:00:00Z'], ['12 月', '2026-12-08T04:00:00Z']];
+  for (const [label, iso] of BOOT_NOWS) {
+    test('開機：管理者的 clips_usage 帶閘門現況（' + label + '）', () => {
+      const e = env({ props: { clips_usage: usage(3.1, iso) }, overrides: { Date: frozenDate(iso) } });
+      const boot = post(e, { action: 'boot', core: true, trigger: 'cold' });
+      assert.equal(boot.clips_usage.gate.month, iso.slice(0, 7));
+      assert.equal(boot.clips_usage.gate.paused, true);
+    });
+  }
+
+  test('開機：跨月（台北 12/1 00:00）後，11 月底的用量不算進閘門', () => {
+    // 台北 11/30 23:59 寫的用量；開機在台北 12/1 00:00（UTC 11/30 16:00）
+    const e = env({ props: { clips_usage: usage(3.1, '2026-11-30T15:59:00Z') }, overrides: { Date: frozenDate('2026-11-30T16:00:00Z') } });
     const boot = post(e, { action: 'boot', core: true, trigger: 'cold' });
-    assert.equal(boot.clips_usage.gate.paused, true);
+    assert.equal(boot.clips_usage.gate.month, '2026-12');
+    assert.equal(boot.clips_usage.gate.paused, false);
   });
 });
 
