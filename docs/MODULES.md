@@ -212,13 +212,13 @@
 | 用途 | Gmail 控制員：依規則認信、貼標籤、存帳單附件、彙報；規則封存（預設預演） |
 | 負責範圍 | 規則表、處理紀錄、封存開關、整理報告、即時讀純文字內文、首頁郵件摘要 |
 | 不負責的事 | 刪信、標已讀、動星號（契約禁止）；信件內文保存 |
-| 前端入口 | 「📬 郵件（ADR-016 T7）」「📊 整理報告（ADR-026 D-4）」「純文字閱讀頁（ADR-026 D-10）」「📬 郵件封存開關（ADR-026 D-3，設定▸管理）」 |
+| 前端入口 | 「📬 郵件（ADR-016 T7）」「📊 整理報告（ADR-026 D-4）」「純文字閱讀頁（ADR-026 D-10）」「📬 郵件封存開關（ADR-026 D-3，設定▸管理）」「▶️ 立即執行一條規則（ADR-031 #4）」 |
 | 後端入口 | `gmail.gs`：`runGmailController_`、`gmailScanRules_`、`gmailRunRule_`、`gmailArchiveSweep_`、`gmailView_`、`gmailRuleSet_`、`gmailArchiveSet_`、`gmailBody_`、`gmailForbidden_`、`installGmail_` |
 | 相關 API action | `gmailView`、`gmailRuleSet`、`gmailArchiveSet`、`gmailBody`、`gmailRunRule`（皆限管理者＋`feat_gmail`） |
 | 主要分頁 | `gmail_rules`、`gmail_log`、`ETC_Data`（歷史，凍結） |
 | 外部服務 | Gmail、Drive、LINE 推播 |
 | 主要副作用 | Gmail 貼標籤、（開啟正式封存時）封存；Drive 存附件；寫 `gmail_log`；推播摘要；寫 logs |
-| 相關測試檔 | `adr-016-controller.test.mjs`、`adr-016-frontend.test.mjs`、`adr-016-probe.test.mjs`、`adr-023-gmail-parsers.test.mjs`、`adr-026-mail-archive.test.mjs`、`adr-026-mail-frontend.test.mjs`、`adr-031-gmail-run-rule.test.mjs`、`adr-031-gmail-run-rule-archive.test.mjs`、`adr-031-gmail-run-rule-line.test.mjs` |
+| 相關測試檔 | `adr-016-controller.test.mjs`、`adr-016-frontend.test.mjs`、`adr-016-probe.test.mjs`、`adr-023-gmail-parsers.test.mjs`、`adr-026-mail-archive.test.mjs`、`adr-026-mail-frontend.test.mjs`、`adr-031-gmail-run-rule.test.mjs`、`adr-031-gmail-run-rule-archive.test.mjs`、`adr-031-gmail-run-rule-line.test.mjs`、`adr-031-gmail-run-rule-frontend.test.mjs` |
 | 相關 ADR | Gmail 控制員（ADR-016）；Mail 整理 v2 與 logs 補齊（ADR-026，正式封存開關只由專案擁有者在 App 開啟） |
 | 已知限制 | 不得對真實 Gmail 做批次封存或測試性操作；內文與金額不進 logs／performance／fixtures |
 

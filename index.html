@@ -3646,6 +3646,7 @@ function sysGmailHtml(d){
       <div class="row"><select onchange="setGmailRule(${i},'bucket',this.value)">${gmailBucketOpts(r.bucket)}</select>
         <select onchange="setGmailRule(${i},'inbox_action',this.value)">${gmailInboxOpts(r.inbox_action)}</select></div>
       <div class="adm-grid">${flag('is_active',on?'✅ 啟用中':'已停用')}${flag('save_attachment','📎 存 PDF')}${flag('notify','📣 列入彙總')}</div>
+      ${gmailRunRowHtml(r,on)}
     </div>`;
   }).join('');
   return (list || '<div class="empty-hint">還沒有規則</div>') + `<div class="sys-add">
@@ -3682,6 +3683,69 @@ async function addGmailRule(){
   if(!saved) return;
   ((sysData.gmail=sysData.gmail||{success:true}).rules=sysData.gmail.rules||[]).push(saved);
   renderSysCard(); toast('已新增 #'+saved.rule_id);
+}
+
+/* ▶️ 立即執行一條規則（ADR-031 #4）：只在 2.0 郵件頁、啟用中的規則列出現（1.0 設定頁不變，D-1／D-4）。
+   先確認（規則名＋3／7／30 天，預設 3）才送 gmailRunRule（trigger:'manual'）；執行中所有 ▶️ 停用。
+   結果畫在那一列下面：封數、逐封主旨／解析／去向；0 封＝沒有新信；busy 與其他錯誤講原因。不存 localStorage */
+const GMAIL_RUN_DAYS = [3, 7, 30];
+const GMAIL_RUN_ERRORS = {
+  busy:'排程正在跑，稍後再按一次', forbidden:'只有管理者（而且開了 📬 郵件）可以執行',
+  rule_inactive:'這條規則已停用，重新整理後再試', rule_not_found:'找不到這條規則，請重新整理',
+  rule_invalid:'規則沒通過檢查（寄件者與主旨關鍵字都空、或 rule_id 重複）', invalid_days:'天數只能選 3／7／30 天',
+  missing_rule_id:'少了規則編號，請重新整理', no_log_sheet:'還沒有 gmail_log 分頁（先在 LINE 傳「初始化」）',
+  no_rules_sheet:'還沒有 gmail_rules 分頁（先在 LINE 傳「初始化」）', run_failed:'執行到一半出錯，已處理的信都有記錄'
+};
+const GMAIL_FATE_LABEL = { kept:'📥 留下', archived:'🗄️ 已封存', dry_run:'🧪 預演：本來會封存', skipped:'⏭️ 跳過', failed:'❌ 封存失敗' };
+let gmailRun = null;          // { rule_id, step:'ask'|'running'|'done', days, result }
+function gmailRunRowHtml(r, on){
+  if(!isV2() || !on) return '';
+  const id=String(r.rule_id), mine=gmailRun && String(gmailRun.rule_id)===id;
+  const busy=!!(gmailRun && gmailRun.step==='running');
+  const btn=`<div class="row"><button class="btn ghost" ${busy?'disabled':''} onclick="askGmailRun('${esc(id)}')">▶️ 立即執行</button></div>`;
+  if(!mine) return btn;
+  if(gmailRun.step==='ask') return `<div class="sys-add">
+      <div class="field-label">立即執行「${esc(r.source_name)}」</div>
+      <div class="seg">${GMAIL_RUN_DAYS.map(d=>`<button class="${gmailRun.days===d?'sel':''}" onclick="pickGmailRunDays(${d})">近 ${d} 天</button>`).join('')}</div>
+      <p class="slot-hint">會真的處理：貼 Gmail 標籤、依規則存 PDF、寫進 gmail_log；封存照「📬 郵件封存」開關（沒開＝只預演）。已處理過的信不會重做。</p>
+      <div class="row"><button class="btn" onclick="runGmailRule()">確定執行</button><button class="btn ghost" onclick="cancelGmailRun()">取消</button></div>
+    </div>`;
+  if(gmailRun.step==='running') return `<div class="row"><button class="btn ghost" disabled>⏳ 執行中…</button></div><div class="empty-hint">正在處理近 ${gmailRun.days} 天的信，請稍候</div>`;
+  return btn + gmailRunResultHtml(gmailRun.result);
+}
+function gmailRunResultHtml(res){
+  if(!res || !res.success){
+    const code=res ? res.error : '';
+    return `<div class="empty-hint">⚠️ ${esc(res ? (GMAIL_RUN_ERRORS[code]||code||'執行失敗') : '連不上雲端，沒有執行（離線或逾時）')}</div>`;
+  }
+  const notes=(res.notes||[]).map(n=>`<div class="slot-hint">・${esc(n)}</div>`).join('');
+  if(!res.processed) return `<div class="empty-hint">沒有新信（近 ${esc(res.days)} 天）</div>${notes}`;
+  const rows=(res.items||[]).map(it=>`<div class="sys-row"><div class="who">${esc(it.subject||'（沒有主旨）')}
+      <small>${esc(it.status||'')}・${esc(GMAIL_FATE_LABEL[it.inbox_action_status]||'⏳ 去向待下一輪')}</small></div></div>`).join('');
+  return `<div class="field-label">處理 ${esc(res.processed)} 封（近 ${esc(res.days)} 天）</div>${rows}${notes}`;
+}
+function askGmailRun(id){
+  if(gmailRun && gmailRun.step==='running') return;
+  gmailRun={ rule_id:id, step:'ask', days:3 };
+  renderSysCard();
+}
+function pickGmailRunDays(d){
+  if(!gmailRun || gmailRun.step!=='ask' || !GMAIL_RUN_DAYS.includes(d)) return;
+  gmailRun.days=d; renderSysCard();
+}
+function cancelGmailRun(){
+  if(gmailRun && gmailRun.step==='running') return;
+  gmailRun=null; renderSysCard();
+}
+async function runGmailRule(){
+  if(!gmailRun || gmailRun.step!=='ask') return;
+  const run=gmailRun;
+  run.step='running'; renderSysCard();
+  let r=null;
+  try{ r=await cloudPost({action:'gmailRunRule', rule_id:run.rule_id, days:run.days, trigger:'manual'}); }catch(e){ r=null; }
+  run.step='done'; run.result=r;
+  if(gmailRun===run) renderSysCard();
+  if(r && r.success) toast(r.processed ? '▶️ 處理了 '+r.processed+' 封' : '▶️ 沒有新信');
 }
 
 /* ---------- 📬 郵件（ADR-016 T7） ----------
