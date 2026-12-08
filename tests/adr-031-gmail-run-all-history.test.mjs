@@ -13,6 +13,8 @@
  *   8. 只跑指定的那一條、共用排程鎖；續跑游標只收在全部歷史、正整數、不晚於現在
  *   9. 3／7／30 天完全不變：查詢仍是 newer_than、回傳不多 complete 欄位
  *  10. logs 與 LINE 標頭寫「全部歷史」，沒掃完的批標「未掃完」
+ *  12. 主旨逐封確認：Gmail 回整串，同寄件者、同時間窗裡主旨不符的那封不能進處理流程；subject_kw 照 Gmail 語法語意比對
+ *  13. 游標先驗證再轉時間：超出 Date 範圍的有限數值（9e15 等）回 invalid_cursor，不丟例外、不碰 Gmail
  *  11. 同一個最小時間窗（2 秒內）仍滿 100 串、只能 start 翻頁時，翻頁中途信箱變動（舊串多一封新回覆被頂到最前面、
  *      新信進來、某串被刪）：不漏信、不重複，列表有變的那一批不能說掃完，續跑核對後才 complete:true
  * 3／7／30 與排程的既有行為由 adr-031-gmail-run-rule*／adr-016-controller 原測試守住（本票沒改它們的期待值）。
@@ -83,6 +85,8 @@ function fakeGmail(threads, onSearch, clock, cost) {
   const matches = (q, m) => {
     const from = /from:\(([^)]*)\)/.exec(q);
     if (!from || !m.from.includes(from[1])) return false;
+    const subj = /subject:\(([^)]*)\)/.exec(q);                  // 假環境只認單一關鍵字（夠測「串裡有一封符合就回整串」）
+    if (subj && !m.subject.includes(subj[1])) return false;
     const sec = m.date.getTime() / 1000;
     const after = /after:(-?\d+)/.exec(q), before = /before:(-?\d+)/.exec(q);
     if (after && !(sec > Number(after[1]))) return false;
@@ -487,5 +491,109 @@ describe('LINE 彙報標頭', () => {
     assert.match(e.call('gmailRunRuleDigest_', items, NEWS, 'all', new Date(), sweep, true), /^▶️ 手動執行｜電子報 A｜全部歷史（共/);
     assert.match(e.call('gmailRunRuleDigest_', items, NEWS, 'all', new Date(), sweep, false), /^▶️ 手動執行｜電子報 A｜全部歷史（未掃完）（共/);
     assert.match(e.call('gmailRunRuleDigest_', items, NEWS, 7, new Date(), sweep), /^▶️ 手動執行｜電子報 A｜近 7 天（共/);
+  });
+});
+
+/* ========================================================================== */
+describe('主旨逐封確認（Gmail 回整串，同串裡主旨不符的信不處理）', () => {
+  const BILL = { rule_id: 10070, is_active: 'TRUE', source_name: '帳單 C', mail_type: 'bill', from: 'bill@example.net',
+                 subject_kw: '電子帳單', notify: 'TRUE', inbox_action: 'keep', bucket: 'pay' };
+  const m2 = (id, subject, date) => ({ id, from: 'bill@example.net', subject, date, body: '機密內文' });
+
+  test('混合討論串：同寄件者、同時間窗，一封符合主旨、一封不符 → 只處理符合的那封；重跑 0 封', () => {
+    const t = thread('mix', [m2('ok1', '11 月電子帳單', daysAgo(400)), m2('no1', '帳戶資料變更通知', daysAgo(400.01))]);
+    const e = env({ rules: [BILL], threads: [t] });
+    const r = e.run(ADMIN, 10070, 'all');
+    assert.equal(r.success, true, JSON.stringify(r));
+    assert.equal(r.complete, true);
+    assert.deepEqual(r.items.map((x) => x.msg_id), ['ok1']);
+    assert.deepEqual(logIds(e), ['ok1'], '主旨不符的那封不能寫進 gmail_log');
+    assert.ok(e.gmail.queries.every((q) => q.includes('subject:(電子帳單)')), '查詢照舊帶主旨條件');
+    const again = e.run(ADMIN, 10070, 'all');
+    assert.equal(again.processed, 0);
+    assert.equal(again.complete, true);
+    assert.deepEqual(logIds(e), ['ok1']);
+  });
+
+  test('混合串散在超過 100 串、要切窗：每串只有符合主旨的那封被處理', () => {
+    const threads = Array.from({ length: 130 }, (_, i) => thread('mx' + i, [
+      m2('ok' + i, '電子帳單 第 ' + i + ' 期', daysAgo(40 + i * 3)),
+      m2('no' + i, '活動通知 ' + i, daysAgo(40 + i * 3 - 0.001))]));
+    const e = env({ rules: [BILL], threads });
+    const r = e.run(ADMIN, 10070, 'all');
+    assert.equal(r.complete, true);
+    const ids = logIds(e);
+    assertUnique(ids);
+    assert.equal(ids.length, 130);
+    assert.ok(ids.every((id) => id.startsWith('ok')), '不符主旨的信一封都不能進');
+  });
+
+  test('subject_kw 照 Gmail 語法：AND、OR、|、{}、-排除、"片語"、括號；不分大小寫；留白只靠寄件者', () => {
+    const e = env();
+    const cases = [
+      ['', '任何主旨', true],
+      ['電子帳單', 'Re: 11 月電子帳單', true],
+      ['電子帳單', '帳戶資料變更', false],
+      ['ETC 報帳報表', '【ETC】11 月報帳報表', true],
+      ['ETC 報帳報表', '【ETC】扣款成功', false],
+      ['帳單 OR 繳費', '繳費通知單', true],
+      ['帳單 | 繳費', '繳費通知單', true],
+      ['{帳單 繳費}', '繳費通知單', true],
+      ['{帳單 繳費}', '活動通知', false],
+      ['帳單 -廣告', '信用卡帳單', true],
+      ['帳單 -廣告', '帳單分期廣告', false],
+      ['"monthly statement"', 'Your Monthly  Statement is ready', true],
+      ['"monthly statement"', 'statement monthly', false],
+      ['(帳單 OR 繳費) 通知', '繳費通知', true],
+      ['(帳單 OR 繳費) 通知', '繳費提醒', false],
+      ['Invoice AND paid', 'INVOICE #12 PAID', true],
+      ['e-bill', 'Your e-bill', true],
+      ['(帳單', '帳單', false],
+      ['"帳單', '帳單', false]
+    ];
+    for (const [kw, subject, want] of cases) {
+      assert.equal(e.call('gmailSubjectMatches_', kw, subject), want, JSON.stringify([kw, subject]));
+    }
+  });
+
+  test('3／7／30 天路徑不受影響（本票只改全部歷史）', () => {
+    const t = thread('mix', [m2('ok1', '11 月電子帳單', daysAgo(2)), m2('no1', '帳戶資料變更通知', daysAgo(1.9))]);
+    const e = env({ rules: [BILL], threads: [t] });
+    const r = e.run(ADMIN, 10070, 7);
+    assert.equal(r.success, true);
+    assert.equal(r.complete, undefined);
+    assert.deepEqual(r.items.map((x) => x.msg_id).sort(), ['no1', 'ok1'], '3／7／30 維持既有行為（另案處理）');
+  });
+});
+
+/* ========================================================================== */
+describe('游標先驗證，再轉時間或寫 logs', () => {
+
+  test('超出 Date 範圍的有限數值、Infinity、NaN、科學記號字串 → invalid_cursor，不丟例外、不碰 Gmail、不寫 gmail_log', () => {
+    const bad = [9e15, 8.64e15 + 1, 1e300, Number.MAX_SAFE_INTEGER, Number.MAX_VALUE, Infinity, -Infinity, NaN,
+                 '9e15', '9000000000000000', '1e3', true, {}, []];
+    for (const before of bad) {
+      const e = env({ threads: spread('s', 'news@example.com', 3, 1, 1) });
+      let r;
+      assert.doesNotThrow(() => { r = e.run(ADMIN, 10050, 'all', before); }, String(before));
+      assert.equal(r.error, 'invalid_cursor', JSON.stringify(String(before)));
+      assert.equal(r.permanent, true);
+      assert.equal(e.gmail.touched.length, 0, '不能查或改 Gmail');
+      assert.equal(logIds(e).length, 0);
+      const rows = runLogs(e);
+      assert.equal(rows.length, 1, '拒絕要記一筆失敗');
+      assert.deepEqual(rows[0].slice(0, 3), ['郵件', '失敗', 'gmailRunRule 10050｜全部歷史']);
+      assert.ok(!/Invalid|NaN/.test(rows[0][2]));
+    }
+  });
+
+  test('gmailCursorValid_：只收正整數毫秒、轉得成 Date、不晚於現在', () => {
+    const e = env();
+    const now = Date.now();
+    assert.equal(e.call('gmailCursorValid_', now - DAY), true);
+    assert.equal(e.call('gmailCursorValid_', 1), true);
+    for (const v of [0, -1, 1.5, now + 10 * DAY, 9e15, Infinity, NaN, '123', null, undefined]) {
+      assert.equal(e.call('gmailCursorValid_', v), false, String(v));
+    }
   });
 });

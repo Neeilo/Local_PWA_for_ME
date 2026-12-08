@@ -89,6 +89,82 @@ function gmailRuleRangeQuery_(rule, lo, hi) {
   return parts.join(' ');
 }
 
+/**
+ * 一封信的主旨符不符合規則的 subject_kw（全部歷史逐封確認用）。
+ * Gmail 搜尋是「串裡有一封符合就回整串」：同一串裡可能有同寄件者、主旨不符的信，不能跟著處理。
+ * subject_kw 照原樣放進 Gmail 的 subject:(…)，所以這裡照 Gmail 搜尋語法的語意比：
+ *   - 空白分隔＝都要有（AND，大寫 AND 可寫可不寫）；`a OR b`／`a | b`／`{a b}`＝其一即可
+ *   - `-詞`＝不能有；"片語"＝整段要連在一起；`( … )` 分組
+ *   - 不分大小寫、連續空白視為一格；中文沒有分詞，一律用「包含」比（比 Gmail 的整詞比對寬一點，但 Gmail 已先篩過整串）
+ * 留白回 true（只靠寄件者）。括號、引號沒配對 → 回 false（看不懂就不處理，不確定就不動信）
+ */
+function gmailSubjectMatches_(kwExpr, actual) {
+  var src = String(kwExpr == null ? '' : kwExpr).trim();
+  if (!src) return true;
+  var subject = ' ' + String(actual == null ? '' : actual).toLowerCase().replace(/\s+/g, ' ') + ' ';
+  var tokens = [], m, re = /\s*("([^"]*)"?|[(){}|]|-|[^\s(){}|"]+)/g, bad = false;
+  while ((m = re.exec(src)) && m[0].trim() !== '') {
+    var t = m[1];
+    if (t.charAt(0) === '"') {
+      if (t.length < 2 || t.charAt(t.length - 1) !== '"') bad = true;
+      tokens.push({ word: (m[2] || '').toLowerCase().replace(/\s+/g, ' ').trim() });
+    } else if (t === '|' || t.toUpperCase() === 'OR') tokens.push({ op: 'OR' });
+    else if (t.toUpperCase() === 'AND') continue;
+    else if ('(){}-'.indexOf(t) !== -1) tokens.push({ op: t });
+    else tokens.push({ word: t.toLowerCase() });
+  }
+  if (bad) return false;
+  var i = 0;
+  var has = function (w) { return w === '' || subject.indexOf(w) !== -1; };
+  // andList := orTerm+（遇到 close 停）；orTerm := unary (OR unary)*；unary := '-'* primary
+  var andList = function (close) {
+    var ok = true, any = false;
+    while (i < tokens.length && tokens[i].op !== close) {
+      if (tokens[i].op === ')' || tokens[i].op === '}') throw new Error('unbalanced');
+      var v = orTerm(close);
+      if (v === null) continue;
+      ok = ok && v; any = true;
+    }
+    if (close) { if (i >= tokens.length) throw new Error('unbalanced'); i++; }
+    return any ? ok : true;
+  };
+  var orTerm = function (close) {
+    var v = unary(close);
+    while (i < tokens.length && tokens[i].op === 'OR') {
+      i++;
+      var w = unary(close);
+      v = v === null ? w : (w === null ? v : (v || w));
+    }
+    return v;
+  };
+  var unary = function (close) {
+    if (i >= tokens.length || tokens[i].op === close) return null;
+    var tk = tokens[i++];
+    if (tk.op === '-') { var x = unary(close); return x === null ? null : !x; }
+    if (tk.op === '(') return andList(')');
+    if (tk.op === '{') {                      // {a b c}＝其一即可
+      var anyHit = false, seen = false;
+      while (i < tokens.length && tokens[i].op !== '}') {
+        if (tokens[i].op === 'OR') { i++; continue; }
+        var y = unary('}');
+        if (y !== null) { seen = true; anyHit = anyHit || y; }
+      }
+      if (i >= tokens.length) throw new Error('unbalanced');
+      i++;
+      return seen ? anyHit : null;
+    }
+    if (tk.op === 'OR') return null;          // 開頭或連續的 OR：當沒寫
+    if (tk.op) throw new Error('unbalanced');
+    return has(tk.word);
+  };
+  try {
+    var result = andList(null);
+    return i >= tokens.length ? result : false;
+  } catch (err) {
+    return false;
+  }
+}
+
 /** rule_id 排序：都是數字就比大小（10 排在 9 後面），否則比字串 */
 function gmailRuleIdCompare_(a, b) {
   var x = String(a == null ? '' : a).trim(), y = String(b == null ? '' : b).trim();
@@ -594,6 +670,7 @@ function gmailScanAllHistory_(rule, opts, now, notes, acc, take) {
         var t = msg.getDate().getTime();
         if (t >= hi || (lo > 0 && t < lo)) return;          // 不是這一窗的（別窗會處理）
         if (!gmailFromMatches_(rule.from, msg.getFrom())) return;
+        if (!gmailSubjectMatches_(rule.subject_kw, msg.getSubject())) return;   // 同串裡主旨不符的信不處理
         if (!take(rule, thread, msg)) failed = true;
       });
       if (failed) retryBefore = Math.max(retryBefore, hi);
@@ -1266,6 +1343,11 @@ function gmailArchiveSet_(caller, live) {
  *     前端帶 before＝next_before 再按一次接著掃。游標不存任何地方（不新增永久資料、不排背景工作）；
  *     before 只收正整數而且不晚於現在，只能縮小範圍。3／7／30 天不收 before，回傳也不多欄位
  */
+/** 續跑游標：正整數毫秒、轉得成有效的 Date、不晚於現在（容許 1 分鐘時鐘差） */
+function gmailCursorValid_(cursor) {
+  return typeof cursor === 'number' && isFinite(cursor) && cursor > 0 && Math.floor(cursor) === cursor &&
+    cursor <= Date.now() + 60000 && !isNaN(new Date(cursor).getTime());
+}
 var GMAIL_RUN_DAYS = [3, 7, 30];
 var GMAIL_RUN_ALL = 'all';
 function gmailRunRule_(caller, ruleId, days, before) {
@@ -1276,15 +1358,17 @@ function gmailRunRule_(caller, ruleId, days, before) {
   var n = all ? GMAIL_RUN_ALL : typeof days === 'number' ? days : (/^\d+$/.test(gmailTrim_(days)) ? Number(gmailTrim_(days)) : NaN);
   var hasBefore = !(before === undefined || before === null || before === '');
   var cursor = hasBefore ? (typeof before === 'number' ? before : (/^\d+$/.test(gmailTrim_(before)) ? Number(gmailTrim_(before)) : NaN)) : 0;
+  // 游標先驗證、再轉成時間或寫進 logs：超出 Date 範圍的有限數值（例如 9e15）轉 ISO 會丟例外
+  var cursorOk = !hasBefore || gmailCursorValid_(cursor);
   var input = 'gmailRunRule ' + (id || '（沒有 rule_id）') + '｜' + (all ? '全部歷史' : (isNaN(n) ? gmailTrim_(days) : n) + ' 天') +
-    (all && hasBefore && cursor > 0 && isFinite(cursor) ? '（續：' + new Date(cursor).toISOString() + ' 之前）' : '');
+    (all && hasBefore && cursorOk ? '（續：' + new Date(cursor).toISOString() + ' 之前）' : '');
   var reject = function (code, why, extra) {
     try { logTransaction_(GMAIL_LOG_SOURCE, '失敗', input, why, '', '', caller.line_id); } catch (err) {}
     return Object.assign({ error: code }, extra || {});
   };
   if (!id) return reject('missing_rule_id', '沒有 rule_id', { permanent: true });
   if (!all && GMAIL_RUN_DAYS.indexOf(n) === -1) return reject('invalid_days', '天數只收 ' + GMAIL_RUN_DAYS.join('／') + '／全部歷史', { permanent: true });
-  if (hasBefore && (!all || !(cursor > 0) || !isFinite(cursor) || Math.floor(cursor) !== cursor || cursor > Date.now() + 60000)) {
+  if (hasBefore && (!all || !cursorOk)) {
     return reject('invalid_cursor', '續跑游標不對（只有全部歷史收、要正整數毫秒且不晚於現在）', { permanent: true });
   }
 
@@ -1335,7 +1419,7 @@ function gmailRunRule_(caller, ruleId, days, before) {
     if (sweep.skipped) fate.push('跳過 ' + sweep.skipped);
     if (sweep.failed) fate.push('封存失敗 ' + sweep.failed);
     logTransaction_(GMAIL_LOG_SOURCE, '成功', input, '處理 ' + acc.processed + ' 封' + (fate.length ? '，' + fate.join('／') : '') +
-      (all ? (acc.complete ? '，全部歷史已掃完' : '，未掃完（游標 ' + new Date(acc.next_before).toISOString() + '）') : ''), pushNotes.join('｜'), '', caller.line_id);
+      (all ? (acc.complete ? '，全部歷史已掃完' : '，未掃完（游標 ' + (gmailCursorValid_(acc.next_before) ? new Date(acc.next_before).toISOString() : String(acc.next_before)) + '）') : ''), pushNotes.join('｜'), '', caller.line_id);
   } catch (err) {}
   var res = {
     success: true, rule_id: id, source_name: gmailTrim_(ok.source_name), days: n,
