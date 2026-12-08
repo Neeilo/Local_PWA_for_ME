@@ -138,6 +138,7 @@
 | `adr-031-gmail-run-rule.test.mjs` | 郵件 | ▶️ 立即執行一條規則（後端 `gmailRunRule`）：權限、天數只收 3／7／30、只處理指定規則、停用／不存在／沒通過檢查不掃信、與排程共用 user lock（busy、必放鎖）、msg_id 去重、不寫 gmail_last_run、logs 只記規則 id／天數／封數、PWA 路由 |
 | `adr-031-gmail-run-rule-archive.test.mjs` | 郵件 | ▶️ 立即執行後的「掃一遍」只掃這條規則（ADR-031 #2）：預演不封、別條規則的列不動、同串混規則跳過（看完整 gmail_log）、failed 7 天內重掃、開啟前的列不碰、封存失敗不讓整次失敗、回傳逐封去向與 archive 計數、logs 只記數量、排程不帶 rule_id 行為不變 |
 | `adr-031-gmail-run-rule-line.test.mjs` | 郵件 | ▶️ 立即執行後的 LINE 手動彙報（ADR-031 #3）：標頭「▶️ 手動執行｜規則名｜近 N 天」、分組／去向／notify 沿用排程、0 封且無封存失敗不推、有封存失敗要推、只推 notify_gmail 群組、推播失敗只進 notes／logs、排程彙報格式不變 |
+| `adr-031-gmail-run-rule-frontend.test.mjs` | 郵件 | ▶️ 立即執行按鈕（ADR-031 #4，前端）：只在 2.0 郵件頁啟用中的規則出現、1.0 不變、先確認（規則名／3／7／30 天預設 3／真的處理的提示）才送、`gmailRunRule` 帶 `trigger:'manual'`、執行中全部 ▶️ 停用不重送、結果封數與逐封主旨／解析／去向、0 封、busy／錯誤／離線、主旨跳脫 |
 | `adr-026-mail-frontend.test.mjs` | 郵件 | 整理報告、純文字閱讀頁、郵件 Widget、封存開關（前端） |
 | `archive-mail.test.mjs` | 管理與設定 | 封存改寄信給管理者 |
 | `build-info.test.mjs` | LINE 入口、發布 | LINE 回覆帶後端發行號；Pages 發布白名單與 sw.js／manifest／index.html 引用的檔案交叉比對 |
