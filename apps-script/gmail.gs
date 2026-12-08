@@ -760,8 +760,10 @@ function gmailArchiveLiveSince_() {
  *   - 預演：只寫 dry_run（只判定本輪新寫的列，不重寫）
  *   - 正式：processed_at ≥ 開啟時間才 moveToArchive → archived；例外 → failed（下一輪自然再掃到）。開啟前的列不碰
  * 不標已讀、不刪除、不動星號／重要性／既有標籤、不把信搬回收件匣。只寫去向三欄，不重寫整列、不重存 PDF
+ * onlyRuleId（ADR-031 D-5，▶️ 立即執行用）：只判定這條規則的候選列；其他規則的列不碰（不寫去向、不呼叫 Gmail）。
+ *   「整串是否同一條封存規則」仍看整張 gmail_log（ruleOf），不能只看過濾後的列。不帶＝排程，掃全部（行為不變）
  */
-function gmailArchiveSweep_(log, rules, now) {
+function gmailArchiveSweep_(log, rules, now, onlyRuleId) {
   var out = { byId: {}, archived: 0, dry_run: 0, skipped: 0, failed: 0, live: false, notes: [] };
   var since = gmailArchiveLiveSince_();
   out.live = !!since;
@@ -782,9 +784,11 @@ function gmailArchiveSweep_(log, rules, now) {
   (rules || []).forEach(function (r) { ruleById[gmailTrim_(r.rule_id)] = r; });
   var from = now.getTime() - GMAIL_SWEEP_DAYS * 86400000;
   var byThread = {};           // 同一串只判定一次（eTag 同主旨會歸成一串）
+  var only = onlyRuleId === undefined || onlyRuleId === null ? '' : gmailTrim_(onlyRuleId);
 
   values.forEach(function (row, i) {
     if (gmailTrim_(row[col.requested_inbox_action]) !== 'archive') return;
+    if (only && gmailTrim_(row[col.rule_id]) !== only) return;
     var status = gmailTrim_(row[col.inbox_action_status]);
     if (['', 'dry_run', 'failed'].indexOf(status) === -1) return;
     var t = toTime_(row[col.processed_at]);
@@ -1115,7 +1119,11 @@ function gmailArchiveSet_(caller, live) {
  *   - 跟排程總管共用 LockService.getUserLock()：拿不到 → busy，什麼都不做
  *   - 不寫 gmail_last_run（D-8：Widget 的最後完成時間只代表排程）
  *   - 回傳逐封摘要（同排程 item，不含內文）；logs 只記規則 id、天數、封數（ADR-026 D-8）
- * 本票不做：封存掃描（#2）、LINE 彙報（#3）。要封存的列去向先留空，下一輪排程的「掃一遍」會接手
+ *   - 處理完接著「掃一遍」，只掃這條規則的列（ADR-031 #2／D-5），照預演／正式開關走；同在鎖內。
+ *     掃描失敗只進 notes，不讓整次執行報失敗（信都已記好，下一輪排程會再掃）
+ *   - 回傳 archive＝{ live, archived, dry_run, skipped, failed }（本次掃到的這條規則候選列，含先前預演／失敗待重掃的列），
+ *     items[].inbox_action_status＝這次的去向（kept／archived／dry_run／skipped／failed；空＝本次沒掃到）
+ * 本票不做：LINE 彙報（#3）
  */
 var GMAIL_RUN_DAYS = [3, 7, 30];
 function gmailRunRule_(caller, ruleId, days) {
@@ -1150,8 +1158,13 @@ function gmailRunRule_(caller, ruleId, days) {
   var now = new Date();
   var notes = mine.slice();
   var acc = { processed: 0, saved: 0, items: [] };
+  var sweep = { byId: {}, archived: 0, dry_run: 0, skipped: 0, failed: 0, live: false, notes: [] };
   try {
     gmailScanRules_([ok], n, log, gmailLogIds_(log), now, notes, acc);   // 鎖內才讀 gmail_log：去重看的是最新的
+    try { sweep = gmailArchiveSweep_(log, read.rules, now, id); }
+    catch (err) { notes.push('封存掃描失敗（' + String(err && err.message || err) + '），信都已記錄，下一輪排程再掃'); }
+    (sweep.notes || []).forEach(function (t) { notes.push(t); });
+    acc.items.forEach(function (it) { if (sweep.byId[it.msg_id]) it.inbox_action_status = sweep.byId[it.msg_id]; });
   } catch (err) {
     try { logTransaction_(GMAIL_LOG_SOURCE, '失敗', input, '例外中止（已處理 ' + acc.processed + ' 封）', String(err), '', caller.line_id); } catch (e) {}
     return { error: 'run_failed', processed: acc.processed, saved: acc.saved };
@@ -1159,11 +1172,18 @@ function gmailRunRule_(caller, ruleId, days) {
     lock.releaseLock();
   }
   try {
-    logTransaction_(GMAIL_LOG_SOURCE, '成功', input, '處理 ' + acc.processed + ' 封', '', '', caller.line_id);
+    var fate = [];             // 只記數量（同排程的 logs 寫法），不含主旨與內文
+    if (sweep.archived) fate.push('封存 ' + sweep.archived);
+    if (sweep.dry_run) fate.push('預演 ' + sweep.dry_run);
+    if (sweep.skipped) fate.push('跳過 ' + sweep.skipped);
+    if (sweep.failed) fate.push('封存失敗 ' + sweep.failed);
+    logTransaction_(GMAIL_LOG_SOURCE, '成功', input, '處理 ' + acc.processed + ' 封' + (fate.length ? '，' + fate.join('／') : ''), '', '', caller.line_id);
   } catch (err) {}
   return {
     success: true, rule_id: id, source_name: gmailTrim_(ok.source_name), days: n,
     processed: acc.processed, saved: acc.saved, notes: notes,
+    archive: { live: !!sweep.live, archived: sweep.archived || 0, dry_run: sweep.dry_run || 0,
+               skipped: sweep.skipped || 0, failed: sweep.failed || 0 },
     items: acc.items.map(function (it) {
       return { msg_id: it.msg_id, received_at: it.received_at, subject: it.subject, source_name: it.source_name,
                mail_type: it.mail_type, bucket: it.bucket, status: it.status, amount: it.amount, due_date: it.due_date,
