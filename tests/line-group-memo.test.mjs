@@ -53,7 +53,7 @@ function env({ notesOff = false, ownerActive = 'TRUE', ownerNotes = 'TRUE', prop
   if (notesOff) sheets._module_registry = new FakeSheet('_module_registry', [REG_H, ['notes', '雜記', '', '', 'FALSE', '', 'lazy', 10]]);
   const e = loadCodeGs({
     cache: true, autoNumber, extraFiles: ['line-router.gs', 'sheet-guide.gs'], sheets,
-    properties: Object.assign({ LINE_CHANNEL_SECRET: SECRET, GROUP_MEMO_OWNER_IDS: OWNER + ', Uanother-synthetic' }, props),
+    properties: Object.assign({ LINE_CHANNEL_SECRET: SECRET, GROUP_MEMO_OWNER_IDS: OWNER + ', Uanother-synthetic', GROUP_MEMO_GROUP_IDS: GROUP }, props),
     overrides: {
       lineReply_: (_t, msg) => { replies.push(msg); },
       clipLineReply_: (...args) => { clipCalls.push(args); return '圖書館收到了'; }

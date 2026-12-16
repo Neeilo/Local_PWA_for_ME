@@ -179,7 +179,7 @@
 | 負責範圍 | `notes`；App 新增／刪除／事後分類（🏷️）；LINE「幫我記/」（不帶分類） |
 | 不負責的事 | 圖書館收藏（見「圖書館」） |
 | 前端入口 | 「雜記」`addNote`、`setNoteTag`；「雜記類別（原成長頁的「創造」類型）」`NOTE_TAGS` |
-| 後端入口 | 一般 upsert；`line-router.gs`：`ROUTE_TABLE['幫我記']`、`parseNote_`、`buildNoteRow_`；群組「幫我記/」：`groupMemoReply_`、`groupMemoWrite_`、`appendPlainTextNote_`、`lineRequestVerified_`（預設關） |
+| 後端入口 | 一般 upsert；`line-router.gs`：`ROUTE_TABLE['幫我記']`、`parseNote_`、`buildNoteRow_`；群組「幫我記/」：`groupMemoReply_`、`groupMemoWrite_`、`noteEventExists_`、`appendPlainTextNote_`、`lineRequestVerified_`、`groupMemoReadiness_`（預設關）；App 群組設定「📝 幫我記」：`sysGroupsHtml`／`memoBtnHtml` → `groupSet`（`cmd_memo`） |
 | 相關 API action | `upsert`（sheet=notes）、`readMany` |
 | 主要分頁 | `notes` |
 | 外部服務 | 無 |

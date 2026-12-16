@@ -13,6 +13,7 @@
 |---|---|---|---|
 | `LINE_CHANNEL_ACCESS_TOKEN` | LINE Messaging API 的長期存取權杖（回覆、推播） | `line-router.gs` | LINE 回不了話 |
 | `LINE_CHANNEL_SECRET` | LINE channel secret，驗證 webhook 簽章（只有群組「幫我記/」用；要配合轉送層帶 `line_signature` 參數，見 ARCHITECTURE.md） | `line-router.gs` `lineRequestVerified_` | 群組「幫我記/」一律不寫（預設關） |
+| `GROUP_MEMO_GROUP_IDS` | 群組「幫我記/」明確允許的 LINE groupId（逗號分隔；App 開關與 LINE 寫入都只認這份） | `line-router.gs` `groupMemoAllowedGroups_` | 沒有群組能開或使用群組「幫我記/」（App 顯示「未開放」） |
 | `GROUP_MEMO_OWNER_IDS` | 群組「幫我記/」放行的擁有者 LINE userId（逗號分隔；不看 `is_admin`） | `line-router.gs` `groupMemoOwners_` | 沒有人能用群組「幫我記/」 |
 | `LINE_OA_ID` | LINE 官方帳號 ID，給前端組「開啟 LINE 傳送」按鈕 | `Code.gs` `lineOaId_` | 前端退回「複製」 |
 | `GEMINI_API_KEY` | Gemini API 金鑰 | `ai.gs`、`line-router.gs` | 選 Gemini 時 AI 失敗 |
@@ -33,6 +34,7 @@
 | `clip_focus_` | 「我的關注」：每人一份（鍵＝`clip_focus_`＋line_id），週報送 AI 當判斷標準（ADR-028；內容不進 logs、不進 repo） | `clip-report.gs`（`CLIP_FOCUS_PREFIX`） | 空白＝用通用標準 |
 | `clip_report_state` | 圖書館週報排程：這一週（週五日期）已經排過哪些人（JSON） | `clip-report.gs`（`CLIP_REPORT_STATE_KEY`） | 還沒排過 |
 | `clips_settings` | 圖書館設定：IG／Threads 存不存圖片、影片，「本月超過上限仍繼續抓」的月份（JSON；管理者在圖書館設定改） | `clips.gs`（`CLIPS_SETTINGS_KEY`） | IG 都存、Threads 存圖不存影片、不強制 |
+| `group_memo_sig_ok_at` | 最近一次真的通過 LINE 簽章驗證的時間（ISO 字串；程式自己寫，最多每小時一次）。群組設定的「📝 幫我記」靠它判斷接通了沒（30 天內有才算） | `line-router.gs`（`GROUP_MEMO_SIG_OK_KEY`） | 「幫我記」顯示尚未接通、不能開 |
 | `clips_threads_usage` | Threads 本月估算用量（列數×單價；JSON） | `clips.gs`（`CLIPS_THREADS_USAGE_KEY`） | 本月 0 |
 | `clips_paused_month` | 已寫過「本月 Apify 達上限、收藏暫停」logs 的月份（一個月只寫一次） | `clips.gs`（`CLIPS_PAUSED_KEY`） | 還沒寫過 |
 | `clips_threads_backfill` | 「初始化」把只存連結的 Threads 轉成等待抓取，做完的時間（只跑一次） | `clips.gs`（`CLIPS_THREADS_BACKFILL_KEY`） | 還沒做 |

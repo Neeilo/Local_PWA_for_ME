@@ -630,6 +630,7 @@
     border:1px solid var(--line); border-radius:8px; color:var(--muted);
   }
   .adm-grid button.on{border-color:var(--accent); background:var(--accent-soft); color:var(--accent); font-weight:600;}
+  .adm-grid button:disabled{opacity:.55; cursor:not-allowed;}
   .adm-grid button.danger.on{border-color:var(--danger); background:#FBEDEA; color:var(--danger);}
   .adm-sec{font-size:12px; color:var(--muted); margin:10px 0 6px;}
   /* 已配對的裝置（ADR-010 D-7） */
@@ -3507,7 +3508,18 @@ function sysWarnHtml(w){
   return (w&&w.length) ? `<div class="sys-warn">⚠️ ${w.map(esc).join('<br>⚠️ ')}</div>` : '';
 }
 
-/* 群組：啟用＋指令開關＋推播開關（比照成員與權限的開關鈕）。ADR-030：📚 圖書館收藏（cmd_clips）、📊 週報推群組（notify_clips） */
+/* 群組：啟用＋指令開關＋推播開關（比照成員與權限的開關鈕）。ADR-030：📚 圖書館收藏（cmd_clips）、📊 週報推群組（notify_clips）
+   NL-1216-GROUP-MEMO：📝 幫我記（cmd_memo）。後端（adminView 的 memo）沒說接通前顯示「尚未接通」、不能開；
+   已經開著的仍可以關。這只是畫面提示——真正擋的是後端 groupSet_ */
+function memoBtnHtml(g,i,memo){
+  const on=truthy(g.cmd_memo), ready=!!(memo&&memo.ready);
+  // 只有後端明確允許的群組（memo.allowed_ids）才開得了；沒設定＝全部停用
+  const allowed=!!(memo&&Array.isArray(memo.allowed_ids)&&memo.allowed_ids.indexOf(String(g.group_id))!==-1);
+  if(ready&&allowed) return `<button class="${on?'on':''}" onclick="setGroupFlag(${i},'cmd_memo')">📝 幫我記</button>`;
+  const label=allowed?'尚未接通':'未開放', why=allowed?'LINE 驗證尚未接通':'這個群組未列入允許名單';
+  if(on) return `<button class="on" onclick="setGroupFlag(${i},'cmd_memo')" title="${why}，只能關閉">📝 幫我記・${label}</button>`;
+  return `<button class="" disabled aria-disabled="true" title="${why}，不能啟用">📝 幫我記・${label}</button>`;
+}
 function sysGroupsHtml(d){
   if(!d.rows.length) return '<div class="empty-hint">還沒有任何群組。把 bot 邀進群組就會出現在這裡。</div>';
   return d.rows.map((g,i)=>{
@@ -3516,7 +3528,7 @@ function sysGroupsHtml(d){
     return `<div class="sys-row">
       <div class="who">${esc(g.name||'(沒有名稱)')}<small>${esc(g.group_id)}</small></div>
       <div class="meta">${state}${g.joined_at?'・加入 '+esc(String(g.joined_at).slice(0,10)):''}</div>
-      <div class="adm-grid">${btn('is_active','✅ 啟用')}${btn('cmd_expense','記帳')}${btn('cmd_tasks','任務')}${btn('cmd_query','查詢')}${btn('notify_due','⏰ 到期推群組')}${btn('notify_gmail','📬 郵件彙總')}${btn('cmd_clips','📚 圖書館收藏')}${btn('notify_clips','📊 週報推群組')}</div>
+      <div class="adm-grid">${btn('is_active','✅ 啟用')}${btn('cmd_expense','記帳')}${btn('cmd_tasks','任務')}${btn('cmd_query','查詢')}${btn('notify_due','⏰ 到期推群組')}${btn('notify_gmail','📬 郵件彙總')}${btn('cmd_clips','📚 圖書館收藏')}${btn('notify_clips','📊 週報推群組')}${memoBtnHtml(g,i,d.memo)}</div>
     </div>`;
   }).join('');
 }
@@ -3529,6 +3541,8 @@ async function setGroupFlag(i, field){
   try{ r=await cloudPost({action:'groupSet', group_id:g.group_id, field, value:next, trigger:'write'}); }catch(e){ r=null; }
   if(!r || !r.success){
     g[field]=before; renderSysCard();
+    if(r&&r.error==='memo_not_ready'){ const m=(sysData.groups||{}); m.memo=Object.assign({},m.memo,{ready:false}); renderSysCard(); toast('⚠️「幫我記」尚未接通，不能啟用'); return; }
+    if(r&&r.error==='memo_group_not_allowed'){ const m=(sysData.groups||{}); const ids=((m.memo||{}).allowed_ids||[]).filter(x=>x!==String(g.group_id)); m.memo=Object.assign({},m.memo,{allowed_ids:ids}); renderSysCard(); toast('⚠️ 這個群組未列入「幫我記」允許名單，不能啟用'); return; }
     toast('⚠️ 沒有存到雲端，已改回來'+(r&&r.error?'（'+r.error+'）':'')); return;
   }
   g[field]=r.value; renderSysCard(); toast('已更新');

@@ -79,8 +79,8 @@
 
 ### `notes`
 - **用途**：雜記。類別存成內容開頭的 `[類別]`（約定，不是欄位）。
-- **主要欄位**：`id`、`text`、`created_at`、`line_id`、`del`、`archive`、`board`。
-- **寫入者**：PWA 一般 `upsert`（新增、刪除、事後分類）；LINE「幫我記/」（不帶分類）。群組「幫我記/」（NL-1216-GROUP-MEMO）在 script lock 內寫，`text` 欄先設成純文字（`@`）再寫，同一個 `webhookEventId` 只寫一次。
+- **主要欄位**：`id`、`text`、`created_at`、`line_id`、`del`、`archive`、`board`；`src_event`（群組「幫我記/」的事件鍵，其他雜記空白；**伺服器保留**：PWA `upsert` 送來的值一律不採用，既有列沿用雲端原值、新列空白，`keepNoteEvent_`）。
+- **寫入者**：PWA 一般 `upsert`（新增、刪除、事後分類）；LINE「幫我記/」（不帶分類）。群組「幫我記/」（NL-1216-GROUP-MEMO）在 script lock 內寫，`text` 欄先設成純文字（`@`）再寫，同一個 `webhookEventId` 只寫一次：事件鍵 `line:<webhookEventId>` 跟雜記同一次寫進 `src_event` 欄（第一次寫群組雜記時補在最後一欄；一般雜記留空），快取被提早清掉也查得到。
 - **讀取者**：PWA、「查/」（問題帶 `[類別]` 時只看那一類）、搜尋。
 
 ### `self_notes`
@@ -135,7 +135,7 @@
 ### `line_groups`
 - **用途**：bot 加入過的 LINE 群組：啟用、開放哪些指令、要不要推到期提醒、郵件摘要與圖書館週報。
 - **主要欄位**：`group_id`、`name`、`is_active`、`cmd_expense`、`cmd_tasks`、`cmd_query`、`cmd_gmail`、`cmd_clips`、`cmd_memo`、`notify_due`、`notify_gmail`、`notify_clips`、`joined_at`、`left_at`、`created_at`、`updated_at`。
-- **預設值**：新列 `cmd_expense`／`cmd_tasks`／`cmd_query` 為 TRUE；`notify_due`、`cmd_clips`、`notify_clips`（ADR-030，圖書館群組收藏與週報）一律空白＝關，「初始化」補欄也不會打開。`cmd_memo`（群組「幫我記/」）同樣空白＝關；沒有這一欄也等於關（「初始化」不補，要用時由管理者在 Sheet 上手動加欄、只勾指定的那一個群組；`groupSet` 不收這一欄）。
+- **預設值**：新列 `cmd_expense`／`cmd_tasks`／`cmd_query` 為 TRUE；`notify_due`、`cmd_clips`、`notify_clips`（ADR-030，圖書館群組收藏與週報）一律空白＝關，「初始化」補欄也不會打開。`cmd_memo`（群組「幫我記/」）同樣空白＝關；沒有這一欄也等於關（「初始化」不補）。管理者在 App 群組設定的「📝 幫我記」開關（`groupSet`）開它：後端要先確認 LINE 驗證接通（`groupMemoReadiness_`）才准開，而且群組要列在指令碼屬性 `GROUP_MEMO_GROUP_IDS`（沒設＝全部只顯示「未開放」），開的時候舊表才補欄；關永遠可以。
 - **專用寫入路徑**：GAS（join／leave 事件、群組第一次下指令時建列）；管理者在 App 用 `groupSet` 或直接在 Sheet 上改。
 
 ### `line_devices`

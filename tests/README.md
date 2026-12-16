@@ -153,6 +153,7 @@
 | `line-quick-note.test.mjs` | 雜記、LINE 入口 | LINE「幫我記/」與 App 雜記事後分類 |
 | `line-source.test.mjs` | LINE 入口 | 訊息來源：一對一、群組、多人聊天室 |
 | `line-group-memo.test.mjs` | 雜記、LINE 入口 | 群組「幫我記/」：簽章驗證、預設關、指定擁有者、重送只寫一次、純文字、不回貼正文、一對一回歸 |
+| `line-group-memo-toggle.test.mjs` | 雜記、LINE 入口、系統設定 | 群組設定「📝 幫我記」：後端確認接通前不能開、只限管理者、舊表補欄、關永遠可以；快取清空後同一事件仍只寫一筆 |
 | `perf-tuning.test.mjs` | 效能紀錄、LINE 入口 | 效能調整（設定更新、LINE 按鈕反應） |
 | `rd-clip-probe.test.mjs` | 圖書館（探針） | 收藏擷取探針 probeClipSources |
 | `sheet-guide.test.mjs` | _guide | _guide 產生、備註保留、未登記標示、PWA 寫不進去 |
