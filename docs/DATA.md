@@ -80,7 +80,7 @@
 ### `notes`
 - **用途**：雜記。類別存成內容開頭的 `[類別]`（約定，不是欄位）。
 - **主要欄位**：`id`、`text`、`created_at`、`line_id`、`del`、`archive`、`board`。
-- **寫入者**：PWA 一般 `upsert`（新增、刪除、事後分類）；LINE「幫我記/」（不帶分類）。
+- **寫入者**：PWA 一般 `upsert`（新增、刪除、事後分類）；LINE「幫我記/」（不帶分類）。群組「幫我記/」（NL-1216-GROUP-MEMO）在 script lock 內寫，`text` 欄先設成純文字（`@`）再寫，同一個 `webhookEventId` 只寫一次。
 - **讀取者**：PWA、「查/」（問題帶 `[類別]` 時只看那一類）、搜尋。
 
 ### `self_notes`
@@ -134,8 +134,8 @@
 
 ### `line_groups`
 - **用途**：bot 加入過的 LINE 群組：啟用、開放哪些指令、要不要推到期提醒、郵件摘要與圖書館週報。
-- **主要欄位**：`group_id`、`name`、`is_active`、`cmd_expense`、`cmd_tasks`、`cmd_query`、`cmd_gmail`、`cmd_clips`、`notify_due`、`notify_gmail`、`notify_clips`、`joined_at`、`left_at`、`created_at`、`updated_at`。
-- **預設值**：新列 `cmd_expense`／`cmd_tasks`／`cmd_query` 為 TRUE；`notify_due`、`cmd_clips`、`notify_clips`（ADR-030，圖書館群組收藏與週報）一律空白＝關，「初始化」補欄也不會打開。
+- **主要欄位**：`group_id`、`name`、`is_active`、`cmd_expense`、`cmd_tasks`、`cmd_query`、`cmd_gmail`、`cmd_clips`、`cmd_memo`、`notify_due`、`notify_gmail`、`notify_clips`、`joined_at`、`left_at`、`created_at`、`updated_at`。
+- **預設值**：新列 `cmd_expense`／`cmd_tasks`／`cmd_query` 為 TRUE；`notify_due`、`cmd_clips`、`notify_clips`（ADR-030，圖書館群組收藏與週報）一律空白＝關，「初始化」補欄也不會打開。`cmd_memo`（群組「幫我記/」）同樣空白＝關；沒有這一欄也等於關（「初始化」不補，要用時由管理者在 Sheet 上手動加欄、只勾指定的那一個群組；`groupSet` 不收這一欄）。
 - **專用寫入路徑**：GAS（join／leave 事件、群組第一次下指令時建列）；管理者在 App 用 `groupSet` 或直接在 Sheet 上改。
 
 ### `line_devices`

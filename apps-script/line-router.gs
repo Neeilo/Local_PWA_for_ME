@@ -232,7 +232,8 @@ function doPost(e) {
   }
 
   if (body && Object.prototype.toString.call(body.events) === '[object Array]') {
-    return handleLineWebhook_(body);
+    // 簽章判定只給「群組幫我記」用（NL-1216-GROUP-MEMO）；既有路徑照舊只靠白名單，行為不變
+    return handleLineWebhook_(body, lineRequestVerified_(e));
   }
   return handlePwaSync_(e);
 }
@@ -240,8 +241,11 @@ function doPost(e) {
 /**
  * LINE Webhook 處理。
  * 無論內部成敗，一律回 200 —— LINE 收到非 2xx 會重送，重送會造成重複寫入。
+ * verified：這次請求有沒有通過 LINE 簽章驗證（lineRequestVerified_）。沒給＝沒通過（fail-closed）
  */
-function handleLineWebhook_(body) {
+var LINE_REQUEST_VERIFIED = false;
+function handleLineWebhook_(body, verified) {
+  LINE_REQUEST_VERIFIED = verified === true;
   try {
     var events = body.events || [];
     for (var i = 0; i < events.length; i++) {
@@ -249,6 +253,8 @@ function handleLineWebhook_(body) {
     }
   } catch (err) {
     console.log('LINE webhook 例外：' + err);
+  } finally {
+    LINE_REQUEST_VERIFIED = false;
   }
   return ContentService
     .createTextOutput(JSON.stringify({ ok: true }))
@@ -351,6 +357,14 @@ function handleLineEvent_(event) {
   if (maybePrefix === REGISTER_PREFIX) {
     var arg = slash === -1 ? '' : text.slice(slash + 1).trim();
     lineReply_(event.replyToken, handleRegister_(arg, userId, text));
+    return;
+  }
+
+  // 群組「幫我記/」（NL-1216-GROUP-MEMO）：排在一般群組門之前，含網址也不會被圖書館收走。
+  // 只有簽章驗證過＋指定群組＋指定擁有者才寫；其餘一律不回、不寫，跟改版前一樣
+  if (isGroupSource_(event.source) && isGroupMemoCommand_(text)) {
+    var memoReply = groupMemoReply_(event, text);
+    if (memoReply !== null) lineReply_(event.replyToken, memoReply);
     return;
   }
 
@@ -2372,7 +2386,7 @@ function diagnoseGemini() {
 /* ========================================================================== */
 
 var LINE_GROUPS_HEADERS = ['group_id', 'name', 'is_active', 'cmd_expense', 'cmd_tasks', 'cmd_query',
-  'joined_at', 'left_at', 'created_at', 'updated_at', 'notify_due', 'cmd_gmail', 'notify_gmail', 'cmd_clips', 'notify_clips'];
+  'joined_at', 'left_at', 'created_at', 'updated_at', 'notify_due', 'cmd_gmail', 'notify_gmail', 'cmd_clips', 'notify_clips', 'cmd_memo'];
 /** 圖書館群組（ADR-030 D-6）：比照 notify_due，新列與既有列都預設關——家族群組不能因為初始化就開始收網址 */
 var CLIP_GROUP_FIELDS = ['cmd_clips', 'notify_clips'];
 var GROUP_CMD_FIELDS = ['cmd_expense', 'cmd_tasks', 'cmd_query'];
@@ -2641,6 +2655,164 @@ function groupMessageReply_(text, source, userId) {
   var denied = groupGate_(source, cmd, text, userId);
   if (denied !== null) return denied;
   return routeLineMessage_(text, userId, chatIdOf_(source));
+}
+
+/* ========================================================================== */
+/* 群組「幫我記」（NL-1216-GROUP-MEMO）                                          */
+/*                                                                            */
+/* 在指定群組用「幫我記/內容」，只替發話者本人新增一筆未分類雜記，群組只回「記下了」。*/
+/* 門依序（任一不過都不寫）：                                                    */
+/*   1. 群組（不收 room）、不是引用回覆                                         */
+/*   2. 這次請求通過 LINE 簽章驗證（lineRequestVerified_）——doPost 讀不到標頭，  */
+/*      要靠前面的轉送層把 x-line-signature 原樣放進網址參數；沒接好＝永遠不過     */
+/*   3. 群組啟用、bot 沒離開、cmd_memo 打勾（新欄空白＝關）                       */
+/*   4. 發話者在 GROUP_MEMO_OWNER_IDS（部署端指定；不看 is_admin）                */
+/*   5. 白名單啟用中、雜記模組開著、有 feat_notes（跟一對一同一套）               */
+/*   6. 內容不是空白、事件有 webhookEventId、事件不超過 6 小時                     */
+/*   7. 同一個 webhookEventId 只寫一次（鎖＋快取 6 小時）                         */
+/* 1～4 不過：不回、不寫 logs（未驗證的請求不能拿來灌 logs，比照 recordLinePerf_）。 */
+/* 5 之後：logs 只寫原因代碼與字數，**不寫正文、userId、群組 id**；回覆一律不帶正文。 */
+/* ========================================================================== */
+
+var GROUP_MEMO_PREFIX = '幫我記';
+var GROUP_MEMO_FIELD = 'cmd_memo';
+var LINE_SIGNATURE_PARAM = 'line_signature';
+var GROUP_MEMO_OK_REPLY = '記下了';
+var GROUP_MEMO_FAIL_REPLY = '沒記到，請稍後再試。';
+var GROUP_MEMO_LOG_INPUT = '幫我記（群組）';
+var GROUP_MEMO_SEEN_PREFIX = 'gmemo_ev_';
+/** CacheService 上限就是 6 小時；接受窗口跟去重窗口一樣長，窗口內的重送／重放都只寫一次 */
+var GROUP_MEMO_SEEN_TTL = 21600;
+var GROUP_MEMO_MAX_AGE_MS = GROUP_MEMO_SEEN_TTL * 1000;
+var GROUP_MEMO_LOCK_MS = 5000;
+
+/** 「幫我記/…」（前綴前後可有空白）。沒有「/」的「幫我記」不算，照舊走一般群組路徑（不回） */
+function isGroupMemoCommand_(text) {
+  var t = String(text || '').trim();
+  var slash = t.indexOf('/');
+  return slash !== -1 && t.slice(0, slash).trim() === GROUP_MEMO_PREFIX;
+}
+
+/**
+ * LINE 簽章驗證：HMAC-SHA256(LINE_CHANNEL_SECRET, 原始 body) 的 base64 要等於網址參數 line_signature。
+ * 沒設密鑰、沒帶參數、算不出來、對不上 → false。不丟例外（doPost 不能因此壞掉）。
+ * 轉送層沒把 + 編碼時，參數裡的 + 會變空白：換回來再比。
+ */
+function lineRequestVerified_(e) {
+  try {
+    var sig = String((e && e.parameter && e.parameter[LINE_SIGNATURE_PARAM]) || '').trim().replace(/ /g, '+');
+    var raw = e && e.postData ? e.postData.contents : '';
+    if (!sig || typeof raw !== 'string' || !raw) return false;
+    var secret = String(PropertiesService.getScriptProperties().getProperty('LINE_CHANNEL_SECRET') || '').trim();
+    if (!secret) return false;
+    var expected = Utilities.base64Encode(Utilities.computeHmacSha256Signature(raw, secret, Utilities.Charset.UTF_8));
+    return sameText_(expected, sig);
+  } catch (err) {
+    console.log('LINE 簽章驗證例外，視為未通過：' + err);
+    return false;
+  }
+}
+
+/** 長度不同直接 false；同長度逐字比完才回（不在第一個不同的字就提早結束） */
+function sameText_(a, b) {
+  a = String(a); b = String(b);
+  if (a.length !== b.length) return false;
+  var diff = 0;
+  for (var i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+/** 部署端指定的擁有者（指令碼屬性，逗號或空白分隔）。讀不到＝沒有人 */
+function groupMemoOwners_() {
+  var out = {};
+  try {
+    String(PropertiesService.getScriptProperties().getProperty('GROUP_MEMO_OWNER_IDS') || '')
+      .split(/[,，\s]+/).forEach(function (x) { x = x.trim(); if (x) out[x] = true; });
+  } catch (err) { return {}; }
+  return out;
+}
+
+/** logs：source 照一對一寫「雜記」；input 固定字串、user_id 留白——不留正文與識別碼 */
+function groupMemoLog_(status, result, code, row) {
+  logTransaction_(ROUTE_TABLE[GROUP_MEMO_PREFIX].logSource, status, GROUP_MEMO_LOG_INPUT, result, code ? 'code=' + code : '', row || '', '');
+}
+
+/** 群組「幫我記/」→ 要回的話；null＝不回 */
+function groupMemoReply_(event, text) {
+  var src = (event && event.source) || {};
+  var msg = (event && event.message) || {};
+  if (src.type !== 'group') return null;
+  if (msg.quotedMessageId) return null;
+  if (!LINE_REQUEST_VERIFIED) return null;
+  var userId = String(src.userId || '').trim();
+  if (!userId) return null;
+  var all = lineGroupsCached_();
+  if (!all.ok) return null;
+  var g = findGroup_(all, chatIdOf_(src));
+  if (!g || !truthy_(g.record.is_active) || keyValue_(g.record.left_at) || !truthy_(g.record[GROUP_MEMO_FIELD])) return null;
+  if (!groupMemoOwners_()[userId]) return null;
+
+  var user = lineUserById_(userId);
+  if (!user || !truthy_(user.is_active)) { groupMemoLog_('失敗', '發話者不在白名單或已停用', 'not_active'); return GROUP_MEMO_FAIL_REPLY; }
+  if (sheetModuleOff_('notes')) { groupMemoLog_('失敗', '「雜記」模組已停用', 'module_off'); return GROUP_MEMO_FAIL_REPLY; }
+  if (!canUse_(user, FEATURE_BY_SHEET.notes)) { groupMemoLog_('失敗', '沒有「雜記」功能的權限', 'forbidden'); return GROUP_MEMO_FAIL_REPLY; }
+
+  var content = String(text).slice(String(text).indexOf('/') + 1).trim();
+  if (!content) { groupMemoLog_('失敗', '缺少內容，不收', 'empty'); return null; }
+  var evId = String(event.webhookEventId || '').trim();
+  if (!evId) { groupMemoLog_('失敗', '事件沒有 webhookEventId，無法保證只寫一次', 'no_event_id'); return GROUP_MEMO_FAIL_REPLY; }
+  var ts = Number(event.timestamp);
+  if (!isFinite(ts) || Date.now() - ts > GROUP_MEMO_MAX_AGE_MS) { groupMemoLog_('失敗', '事件超過 6 小時，不收', 'stale'); return null; }
+  return groupMemoWrite_(evId, content, userId);
+}
+
+/**
+ * 鎖內：先看這個事件寫過沒、先標記再寫（標記失敗就不寫）；寫失敗把標記拿掉，回失敗。
+ * 跟 PWA 的 upsert 同一把 script lock，不會跟 App 搶同一列。
+ */
+function groupMemoWrite_(evId, content, userId) {
+  var cache = scriptCache_();
+  if (!cache) { groupMemoLog_('失敗', '去重快取不可用，先不寫', 'cache_unavailable'); return GROUP_MEMO_FAIL_REPLY; }
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(GROUP_MEMO_LOCK_MS)) { groupMemoLog_('失敗', '忙碌中，沒拿到鎖', 'busy'); return GROUP_MEMO_FAIL_REPLY; }
+  var key = GROUP_MEMO_SEEN_PREFIX + evId;
+  try {
+    if (cache.get(key)) { groupMemoLog_('略過', '同一事件重送，只寫一次', 'duplicate'); return null; }
+    cache.put(key, '1', GROUP_MEMO_SEEN_TTL);
+    try {
+      var row = appendPlainTextNote_({ id: Date.now(), text: content, created_at: new Date().toISOString(), line_id: userId });
+    } catch (err) {
+      try { cache.remove(key); } catch (e2) {}
+      console.log('群組幫我記寫入失敗：' + (err && err.message ? err.message : err));
+      groupMemoLog_('失敗', '寫入失敗', 'write_failed');
+      return GROUP_MEMO_FAIL_REPLY;
+    }
+    groupMemoLog_('成功', '雜記（未分類）' + content.length + ' 字', '', row);
+    return GROUP_MEMO_OK_REPLY;
+  } catch (err) {
+    groupMemoLog_('失敗', '去重快取讀寫失敗，先不寫', 'cache_failed');
+    return GROUP_MEMO_FAIL_REPLY;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * 新增一列雜記，text 欄先設成純文字再寫：「=」「+」「-」「@」開頭的內容不會被 Sheet 當公式或數字。
+ * 依實際表頭對位（跟 appendToSheet_ 同一條規則）；回列號。呼叫端要持有 script lock
+ */
+function appendPlainTextNote_(record) {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('notes');
+  if (!sheet) throw new Error('找不到分頁「notes」');
+  var headers = sheetHeaders_(sheet);
+  var textCol = headers.indexOf('text') + 1;
+  if (!headers.length || !textCol) throw new Error('分頁「notes」沒有表頭或 text 欄');
+  var row = sheet.getLastRow() + 1;
+  sheet.getRange(row, textCol).setNumberFormat('@');
+  sheet.getRange(row, 1, 1, headers.length).setValues([headers.map(function (h) {
+    return Object.prototype.hasOwnProperty.call(record, h) ? record[h] : '';
+  })]);
+  return row;
 }
 
 /* ========================================================================== */

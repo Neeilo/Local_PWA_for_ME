@@ -18,7 +18,7 @@ import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -432,6 +432,9 @@ export function loadCodeGs({ sheets = {}, properties = {}, pushImpl = null, extr
       computeDigest: (_alg, text) => Array.from(createHash('sha256').update(String(text), 'utf8').digest(),
         (b) => (b > 127 ? b - 256 : b)),
       DigestAlgorithm: { SHA_256: 'SHA_256' },
+      // LINE 簽章（NL-1216-GROUP-MEMO）：真的 HMAC，回 Java 有號位元組，跟 computeDigest 同一種假法
+      computeHmacSha256Signature: (value, key) => Array.from(createHmac('sha256', Buffer.from(String(key), 'utf8'))
+        .update(String(value), 'utf8').digest(), (b) => (b > 127 ? b - 256 : b)),
       newBlob: (data, contentType, name) => ({ data: String(data), contentType, name }),
       // 圖片轉 base64（ADR-024 🤖 AI 辨識）：真的 getBytes 回 Java 有號位元組，照樣收
       base64Encode: (bytes) => Buffer.from(Array.from(bytes, (b) => b & 255)).toString('base64'),

@@ -12,6 +12,8 @@
 | 鍵 | 用途 | 讀取位置 | 沒設時 |
 |---|---|---|---|
 | `LINE_CHANNEL_ACCESS_TOKEN` | LINE Messaging API 的長期存取權杖（回覆、推播） | `line-router.gs` | LINE 回不了話 |
+| `LINE_CHANNEL_SECRET` | LINE channel secret，驗證 webhook 簽章（只有群組「幫我記/」用；要配合轉送層帶 `line_signature` 參數，見 ARCHITECTURE.md） | `line-router.gs` `lineRequestVerified_` | 群組「幫我記/」一律不寫（預設關） |
+| `GROUP_MEMO_OWNER_IDS` | 群組「幫我記/」放行的擁有者 LINE userId（逗號分隔；不看 `is_admin`） | `line-router.gs` `groupMemoOwners_` | 沒有人能用群組「幫我記/」 |
 | `LINE_OA_ID` | LINE 官方帳號 ID，給前端組「開啟 LINE 傳送」按鈕 | `Code.gs` `lineOaId_` | 前端退回「複製」 |
 | `GEMINI_API_KEY` | Gemini API 金鑰 | `ai.gs`、`line-router.gs` | 選 Gemini 時 AI 失敗 |
 | `GEMINI_MODEL` | 覆寫 Gemini 模型（選填） | `ai.gs`、`line-router.gs` | 用程式預設 |
@@ -67,7 +69,7 @@
 
 ## CacheService（快取，不是設定）
 
-短期狀態，過期就消失，不需要也不應該手動設定。列出前綴方便除錯：`adr008_line_users_v1`（成員名單）、`adr013_line_groups_v1`（群組）、`adr013_expense_config_v1`（記帳分類）、`adr015_members_v1`（股票家人名單）、`adr021_modules`（模組開關）、`api_prices`（價目）、`adr010_dev_`（裝置）、`adr010_pair_`／`adr010_renew_`（配對碼、續期碼，TTL 10 分鐘）、`adr010_pair_fail`／`adr010_pair_lock`（配對錯誤次數與鎖）、`adr014_unauth_`（未驗證請求計數）、`adr015_q_`（報價）、`adr015_fugle429`、`adr015_unk_`、`adr013_qr_`、`adr014_td_`、`adr018_tr_`（Quick Reply 按鈕的一次性碼）、`apic_`／`apir_`（每小時 API 呼叫與被擋次數）。
+短期狀態，過期就消失，不需要也不應該手動設定。列出前綴方便除錯：`adr008_line_users_v1`（成員名單）、`adr013_line_groups_v1`（群組）、`adr013_expense_config_v1`（記帳分類）、`adr015_members_v1`（股票家人名單）、`adr021_modules`（模組開關）、`api_prices`（價目）、`adr010_dev_`（裝置）、`adr010_pair_`／`adr010_renew_`（配對碼、續期碼，TTL 10 分鐘）、`adr010_pair_fail`／`adr010_pair_lock`（配對錯誤次數與鎖）、`adr014_unauth_`（未驗證請求計數）、`adr015_q_`（報價）、`adr015_fugle429`、`adr015_unk_`、`adr013_qr_`、`adr014_td_`、`adr018_tr_`（Quick Reply 按鈕的一次性碼）、`gmemo_ev_`（群組「幫我記/」已寫過的 `webhookEventId`，TTL 6 小時）、`apic_`／`apir_`（每小時 API 呼叫與被擋次數）。
 
 ## GitHub Actions Secrets
 
