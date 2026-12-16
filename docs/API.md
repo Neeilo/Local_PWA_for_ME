@@ -81,8 +81,8 @@
 | `archiveMail` | `Code.gs` `archiveByMail_` | — | `success` 與各表封存筆數 | `archive_failed`（`stage`：permission／lock／collect／mail） | 管理者 | 寄信給管理者後**實際刪除**已軟刪除的列 | 是 | 是 |
 | `perfSummary` | `Code.gs` `perfSummary_` | — | 效能摘要（雲端算好） | `forbidden` | 管理者 | 否 | 失敗時 | 是 |
 | `perfPurge` | `Code.gs` `perfPurge_` | `days` | `success` | `forbidden`、`busy` | 管理者 | 刪 `performance` 舊列 | 是 | 是 |
-| `adminView` | `Code.gs` `adminView_` | `what`：`groups`／`config`／`guide` | 對應的系統資料 | `forbidden`、`unknown_view`、`read_failed` | 管理者 | 否 | 失敗時 | 是 |
-| `groupSet` | `Code.gs` `groupSet_` | `group_id`、`field`、`value` | `success` | `forbidden`、`group_not_found`、`invalid_field`、`read_failed` | 管理者 | `line_groups` | 是 | 是 |
+| `adminView` | `Code.gs` `adminView_` | `what`：`groups`／`config`／`guide` | 對應的系統資料；`groups` 另帶 `memo`（`ready`、`reason`、`verified_at`：群組「幫我記」接通了沒） | `forbidden`、`unknown_view`、`read_failed` | 管理者 | 否 | 失敗時 | 是 |
+| `groupSet` | `Code.gs` `groupSet_` | `group_id`、`field`、`value` | `success` | `forbidden`、`group_not_found`、`invalid_field`、`read_failed`；`cmd_memo` 另有 `memo_not_ready`（後端沒確認接通，不能開；關永遠可以）、`group_left` | 管理者 | `line_groups`（開 `cmd_memo` 時舊表會補欄） | 是 | 是 |
 | `configSet` | `Code.gs` `configSet_` | `key`、`field`、`value` | `success` | `forbidden`、`config_not_found`、`invalid_field`、`invalid_color`、`invalid_sort` | 管理者 | `_expense_config` | 是 | 是 |
 | `configAdd` | `Code.gs` `configAdd_` | `record` | `success` | `forbidden`、`duplicate_name`、`invalid_kind`、`invalid_name`、`parent_not_found`、`parent_required`、`invalid_color` | 管理者 | `_expense_config`（新增一列） | 是 | 是 |
 | `pushPreview` | `Code.gs` `pushPreview_` | 推播對象與內容 | 預覽文字與額度 | `forbidden` | 管理者 | 否 | 失敗時 | 是 |

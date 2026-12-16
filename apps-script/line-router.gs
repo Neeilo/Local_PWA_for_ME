@@ -2685,6 +2685,15 @@ var GROUP_MEMO_SEEN_PREFIX = 'gmemo_ev_';
 var GROUP_MEMO_SEEN_TTL = 21600;
 var GROUP_MEMO_MAX_AGE_MS = GROUP_MEMO_SEEN_TTL * 1000;
 var GROUP_MEMO_LOCK_MS = 5000;
+/** notes 上的穩定事件鍵欄（跟雜記同一次寫入）：快取被提早清掉也查得到這個事件寫過沒 */
+var GROUP_MEMO_EVENT_FIELD = 'src_event';
+var GROUP_MEMO_EVENT_PREFIX = 'line:';
+/** 最近一次「真的通過簽章驗證」的時間（指令碼屬性，程式自己寫；只放時間、不放內容） */
+var GROUP_MEMO_SIG_OK_KEY = 'group_memo_sig_ok_at';
+/** 多久內有通過驗證的請求，才算「LINE 驗證已接通」 */
+var GROUP_MEMO_READY_MS = 30 * 24 * 3600 * 1000;
+/** 通過驗證時最多每小時記一次時間，不讓每則訊息都寫一次屬性 */
+var GROUP_MEMO_SIG_MARK_MS = 3600 * 1000;
 
 /** 「幫我記/…」（前綴前後可有空白）。沒有「/」的「幫我記」不算，照舊走一般群組路徑（不回） */
 function isGroupMemoCommand_(text) {
@@ -2706,11 +2715,43 @@ function lineRequestVerified_(e) {
     var secret = String(PropertiesService.getScriptProperties().getProperty('LINE_CHANNEL_SECRET') || '').trim();
     if (!secret) return false;
     var expected = Utilities.base64Encode(Utilities.computeHmacSha256Signature(raw, secret, Utilities.Charset.UTF_8));
-    return sameText_(expected, sig);
+    var ok = sameText_(expected, sig);
+    if (ok) markLineSignatureOk_();
+    return ok;
   } catch (err) {
     console.log('LINE 簽章驗證例外，視為未通過：' + err);
     return false;
   }
+}
+
+/** 記下「這個時間點真的有通過簽章驗證的請求」。給群組設定判斷接通了沒；失敗不影響這次請求 */
+function markLineSignatureOk_() {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var last = Date.parse(props.getProperty(GROUP_MEMO_SIG_OK_KEY) || '');
+    if (isFinite(last) && Date.now() - last < GROUP_MEMO_SIG_MARK_MS) return;
+    props.setProperty(GROUP_MEMO_SIG_OK_KEY, new Date().toISOString());
+  } catch (err) {}
+}
+
+/**
+ * 群組「幫我記」接通了沒（App 的群組設定用；groupSet_ 開 cmd_memo 前也看這個）。
+ * 三個都成立才算：有 LINE_CHANNEL_SECRET、有 GROUP_MEMO_OWNER_IDS、30 天內真的收過一個通過簽章驗證的請求
+ * （只有密鑰不算——轉送層沒接好，簽章永遠對不上）。回 { ready, reason, verified_at }，不帶密鑰或 userId
+ */
+function groupMemoReadiness_() {
+  var props;
+  try { props = PropertiesService.getScriptProperties(); } catch (err) { return { ready: false, reason: 'props_unavailable', verified_at: '' }; }
+  var at = String(props.getProperty(GROUP_MEMO_SIG_OK_KEY) || '');
+  var out = { ready: false, reason: '', verified_at: at };
+  if (!String(props.getProperty('LINE_CHANNEL_SECRET') || '').trim()) { out.reason = 'no_secret'; return out; }
+  var owners = groupMemoOwners_();
+  if (!Object.keys(owners).length) { out.reason = 'no_owner'; return out; }
+  var t = Date.parse(at);
+  if (!isFinite(t)) { out.reason = 'never_verified'; return out; }
+  if (Date.now() - t > GROUP_MEMO_READY_MS) { out.reason = 'verified_stale'; return out; }
+  out.ready = true;
+  return out;
 }
 
 /** 長度不同直接 false；同長度逐字比完才回（不在第一個不同的字就提早結束） */
@@ -2767,43 +2808,59 @@ function groupMemoReply_(event, text) {
 }
 
 /**
- * 鎖內：先看這個事件寫過沒、先標記再寫（標記失敗就不寫）；寫失敗把標記拿掉，回失敗。
+ * 鎖內：先看這個事件寫過沒，沒寫過才寫。去重證據有兩層：
+ *   1. 快取（快）——可能被提早清掉，所以只當捷徑
+ *   2. notes 的 src_event 欄（可靠）——跟雜記**同一次 setValues** 寫進去，有雜記就一定有鍵
  * 跟 PWA 的 upsert 同一把 script lock，不會跟 App 搶同一列。
  */
 function groupMemoWrite_(evId, content, userId) {
   var cache = scriptCache_();
-  if (!cache) { groupMemoLog_('失敗', '去重快取不可用，先不寫', 'cache_unavailable'); return GROUP_MEMO_FAIL_REPLY; }
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(GROUP_MEMO_LOCK_MS)) { groupMemoLog_('失敗', '忙碌中，沒拿到鎖', 'busy'); return GROUP_MEMO_FAIL_REPLY; }
   var key = GROUP_MEMO_SEEN_PREFIX + evId;
+  var eventKey = GROUP_MEMO_EVENT_PREFIX + evId;
   try {
-    if (cache.get(key)) { groupMemoLog_('略過', '同一事件重送，只寫一次', 'duplicate'); return null; }
-    cache.put(key, '1', GROUP_MEMO_SEEN_TTL);
-    try {
-      var row = appendPlainTextNote_({ id: Date.now(), text: content, created_at: new Date().toISOString(), line_id: userId });
-    } catch (err) {
-      try { cache.remove(key); } catch (e2) {}
-      console.log('群組幫我記寫入失敗：' + (err && err.message ? err.message : err));
-      groupMemoLog_('失敗', '寫入失敗', 'write_failed');
-      return GROUP_MEMO_FAIL_REPLY;
+    var seen = false;
+    try { seen = !!(cache && cache.get(key)); } catch (err) { seen = false; }
+    if (!seen) seen = noteEventExists_(eventKey);
+    if (seen) {
+      try { if (cache) cache.put(key, '1', GROUP_MEMO_SEEN_TTL); } catch (err) {}
+      groupMemoLog_('略過', '同一事件重送，只寫一次', 'duplicate');
+      return null;
     }
+    var row = appendPlainTextNote_({ id: Date.now(), text: content, created_at: new Date().toISOString(), line_id: userId, src_event: eventKey });
+    try { if (cache) cache.put(key, '1', GROUP_MEMO_SEEN_TTL); } catch (err) {}
     groupMemoLog_('成功', '雜記（未分類）' + content.length + ' 字', '', row);
     return GROUP_MEMO_OK_REPLY;
   } catch (err) {
-    groupMemoLog_('失敗', '去重快取讀寫失敗，先不寫', 'cache_failed');
+    console.log('群組幫我記寫入失敗：' + (err && err.message ? err.message : err));
+    groupMemoLog_('失敗', '寫入失敗', 'write_failed');
     return GROUP_MEMO_FAIL_REPLY;
   } finally {
     lock.releaseLock();
   }
 }
 
+/** notes 的 src_event 欄有沒有這個鍵。沒有這欄＝還沒寫過任何群組雜記。讀不到就丟例外（寧可不寫，不寫兩筆） */
+function noteEventExists_(eventKey) {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('notes');
+  if (!sheet) throw new Error('找不到分頁「notes」');
+  var col = sheetHeaders_(sheet).indexOf(GROUP_MEMO_EVENT_FIELD) + 1;
+  var last = sheet.getLastRow();
+  if (!col || last < 2) return false;
+  var vals = sheet.getRange(2, col, last - 1, 1).getValues();
+  for (var i = 0; i < vals.length; i++) if (String(vals[i][0]) === eventKey) return true;
+  return false;
+}
+
 /**
  * 新增一列雜記，text 欄先設成純文字再寫：「=」「+」「-」「@」開頭的內容不會被 Sheet 當公式或數字。
- * 依實際表頭對位（跟 appendToSheet_ 同一條規則）；回列號。呼叫端要持有 script lock
+ * 沒有 src_event 欄就先補（加在最後一欄，舊欄位與 1.0 不受影響）。依實際表頭對位；回列號。呼叫端要持有 script lock
  */
 function appendPlainTextNote_(record) {
   var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('notes');
   if (!sheet) throw new Error('找不到分頁「notes」');
+  if (sheetHeaders_(sheet).length) ensureColumnsOnSheet_(sheet, [GROUP_MEMO_EVENT_FIELD]);
   var headers = sheetHeaders_(sheet);
   var textCol = headers.indexOf('text') + 1;
   if (!headers.length || !textCol) throw new Error('分頁「notes」沒有表頭或 text 欄');
