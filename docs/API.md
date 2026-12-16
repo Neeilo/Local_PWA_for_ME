@@ -164,7 +164,7 @@
 | `買/`、`賣/`、`股/` | 股票交易與報價 | 成員＋feat_stock，只限一對一 |
 | `任務/`、`提醒/` | 寫 `tasks` | 成員＋feat_tasks（提醒另看提醒模組） |
 | `記帳/`、`收入/` | 寫 `expenses`；只打金額會跳分類按鈕 | 成員＋feat_expense |
-| `幫我記/` | 寫 `notes`，不帶分類；logs 來源記「雜記」 | 成員＋feat_notes，只限一對一 |
+| `幫我記/` | 寫 `notes`，不帶分類；logs 來源記「雜記」 | 成員＋feat_notes；群組見下方「群組幫我記」 |
 | `配對`、`驗證裝置 碼` | 發配對碼、完成續期 | 成員，只限一對一 |
 | 含網址的訊息 | **不收藏**（ADR-030 修訂 ADR-020 B-1），回「📚 收藏請丟到圖書館群組」；不寫 logs | 成員＋feat_clips（沒有的人回看不懂） |
 | 其他 | 回「看不懂這個指令」與後端發行號 | — |
@@ -177,5 +177,7 @@
 - 不是指令、含網址的訊息 → 登記收藏在發話者名下（IG／Threads 排隊抓、其他網址只存連結），回「收到 ✅」；logs 同收藏紀錄，另記群組 id 前 3 碼。群組沒開 `cmd_clips`、沒啟用、已離開，或發話者不在白名單、沒有 feat_clips：**不收、不回、不寫 logs**（`groupClipReply_`）
 - `週報`（全字相符）→ 用 reply 回本人最近一期 `status`＝`ok` 的週報短版（手動預覽標「（預覽）」；不呼叫 AI、不 push）；沒有 → 「還沒有週報，週五 19:00 見 📊」。寫 logs
 - 週五週報通知推「啟用＋`notify_clips`＋bot 沒離開」的群組，不推一對一；只推管理者的週報（見 ADR-030）
+
+**群組幫我記**（NL-1216-GROUP-MEMO，預設關，`groupMemoReply_`）：群組裡的 `幫我記/內容` 排在其他群組門之前（含網址也不進圖書館）。要全部成立才寫：群組（不收 room）、不是引用回覆、這次請求通過 LINE 簽章驗證（`lineRequestVerified_`）、群組啟用＋沒離開＋`cmd_memo` 打勾、發話者在指令碼屬性 `GROUP_MEMO_OWNER_IDS`（不看 `is_admin`）、白名單啟用＋雜記模組開＋feat_notes、內容不空白、事件有 `webhookEventId` 且不超過 6 小時。前四項不過：不回、不寫 logs。之後的失敗回固定句「沒記到，請稍後再試。」；成功只回「記下了」。回覆與 logs 都不帶正文，logs 的 `input` 固定「幫我記（群組）」、`user_id` 留白。同一個 `webhookEventId` 只寫一次（重送不回話）。
 
 **安全邊界**：Apps Script 的 `doPost` 讀不到 HTTP 標頭，無法驗證 LINE 簽章；防線是 `writeGate_` 白名單，所以任何成員的 LINE userId 都不能出現在公開位置。詳見 [ARCHITECTURE.md](ARCHITECTURE.md)。

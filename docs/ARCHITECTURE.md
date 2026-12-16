@@ -48,7 +48,8 @@ PR（base 為 `main`）→ `pr-check`（測試、密鑰掃描、外部呼叫出�
 - `doPost` 只要看到 body 裡有 `events` 陣列，就當成 LINE 事件處理。
 - 因此 LINE 入口唯一的防線是 `writeGate_` 白名單：只有啟用中成員的 userId 發出的事件會被處理。**任何成員的 LINE userId 都不能出現在公開位置**（repo、文件、PR、issue）。
 - 偽造的事件看不到回覆：回覆是送到 LINE 平台的 reply token，不會回到發出請求的人。
-- LINE 事件目前沒有以 `webhookEventId` 去重；同一事件到達兩次會寫兩列（Phase 2 候選）。
+- LINE 事件目前沒有以 `webhookEventId` 去重；同一事件到達兩次會寫兩列（Phase 2 候選）。群組「幫我記/」例外：有去重（見下一點）。
+- **簽章驗證（只給群組「幫我記/」用，NL-1216-GROUP-MEMO）**：`doPost` 讀不到標頭，所以要由 LINE 與 GAS 之間的轉送層把 `x-line-signature` 原樣放進網址參數 `line_signature`、body 一字不改轉給 exec 網址；GAS 用指令碼屬性 `LINE_CHANNEL_SECRET` 算 HMAC-SHA256 比對（`lineRequestVerified_`）。轉送層不需要也不應該持有密鑰——偽造的請求算不出正確簽章。沒有轉送層、沒設密鑰、對不上 → 這條路一律不寫（fail-closed）；既有路徑不看這個結果，行為不變。
 
 ## 效能原則
 
