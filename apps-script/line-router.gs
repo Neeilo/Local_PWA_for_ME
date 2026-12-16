@@ -2666,7 +2666,8 @@ function groupMessageReply_(text, source, userId) {
 /*   2. 這次請求通過 LINE 簽章驗證（lineRequestVerified_）——doPost 讀不到標頭，  */
 /*      要靠前面的轉送層把 x-line-signature 原樣放進網址參數；沒接好＝永遠不過     */
 /*   3. 群組啟用、bot 沒離開、cmd_memo 打勾（新欄空白＝關）                       */
-/*   4. 發話者在 GROUP_MEMO_OWNER_IDS（部署端指定；不看 is_admin）                */
+/*   4. 群組在 GROUP_MEMO_GROUP_IDS（部署端明確允許；沒設＝沒有群組能用）         */
+/*      發話者在 GROUP_MEMO_OWNER_IDS（部署端指定；不看 is_admin）                */
 /*   5. 白名單啟用中、雜記模組開著、有 feat_notes（跟一對一同一套）               */
 /*   6. 內容不是空白、事件有 webhookEventId、事件不超過 6 小時                     */
 /*   7. 同一個 webhookEventId 只寫一次（鎖＋快取 6 小時）                         */
@@ -2773,6 +2774,16 @@ function groupMemoOwners_() {
   return out;
 }
 
+/** 部署端明確允許開「幫我記」的群組（指令碼屬性 GROUP_MEMO_GROUP_IDS，逗號或空白分隔）。沒設或讀不到＝沒有群組 */
+function groupMemoAllowedGroups_() {
+  var out = {};
+  try {
+    String(PropertiesService.getScriptProperties().getProperty('GROUP_MEMO_GROUP_IDS') || '')
+      .split(/[,，\s]+/).forEach(function (x) { x = x.trim(); if (x) out[x] = true; });
+  } catch (err) { return {}; }
+  return out;
+}
+
 /** logs：source 照一對一寫「雜記」；input 固定字串、user_id 留白——不留正文與識別碼 */
 function groupMemoLog_(status, result, code, row) {
   logTransaction_(ROUTE_TABLE[GROUP_MEMO_PREFIX].logSource, status, GROUP_MEMO_LOG_INPUT, result, code ? 'code=' + code : '', row || '', '');
@@ -2791,6 +2802,7 @@ function groupMemoReply_(event, text) {
   if (!all.ok) return null;
   var g = findGroup_(all, chatIdOf_(src));
   if (!g || !truthy_(g.record.is_active) || keyValue_(g.record.left_at) || !truthy_(g.record[GROUP_MEMO_FIELD])) return null;
+  if (!groupMemoAllowedGroups_()[keyValue_(g.record.group_id)]) return null;   // Sheet 上手動勾了、但沒列入允許名單：照樣不收
   if (!groupMemoOwners_()[userId]) return null;
 
   var user = lineUserById_(userId);

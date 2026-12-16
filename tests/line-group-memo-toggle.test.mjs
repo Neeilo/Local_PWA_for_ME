@@ -42,7 +42,7 @@ function env({ props = {}, groupHeaders = OLD_GROUP_H, leftAt = '' } = {}) {
       tasks: new FakeSheet('tasks', [['id', 'text', 'is_completed', 'created_at', 'priority', 'line_id', 'kind', 'origin_chat']]),
       logs: new FakeSheet('logs', [['id', 'ts', 'source', 'status', 'input', 'result', 'detail', 'target_row', 'user_id']])
     },
-    properties: Object.assign({ LINE_CHANNEL_SECRET: SECRET, GROUP_MEMO_OWNER_IDS: OWNER }, props),
+    properties: Object.assign({ LINE_CHANNEL_SECRET: SECRET, GROUP_MEMO_OWNER_IDS: OWNER, GROUP_MEMO_GROUP_IDS: GROUP }, props),
     overrides: { lineReply_: (_t, msg) => { replies.push(msg); } }
   });
   e.replies = replies;
@@ -207,27 +207,27 @@ describe('前端：群組設定的「📝 幫我記」', () => {
 
   test('尚未接通：看得到「尚未接通」、按鈕 disabled、不能送開啟', () => {
     const front = loadFrontend();
-    const html = front.call('sysGroupsHtml', { rows: [ROW], memo: { ready: false, reason: 'never_verified' } });
+    const html = front.call('sysGroupsHtml', { rows: [ROW], memo: { ready: false, reason: 'never_verified', allowed_ids: ['Cg'] } });
     assert.match(html, /<button class="" disabled[^>]*>📝 幫我記・尚未接通<\/button>/);
     assert.doesNotMatch(html, /setGroupFlag\(0,'cmd_memo'\)/);
   });
 
-  test('後端沒回 memo（舊後端）也當尚未接通', () => {
+  test('後端沒回 memo（舊後端）也當不能開（未開放）', () => {
     const html = loadFrontend().call('sysGroupsHtml', { rows: [ROW] });
-    assert.match(html, /disabled[^>]*>📝 幫我記・尚未接通/);
+    assert.match(html, /disabled[^>]*>📝 幫我記・未開放/);
   });
 
   test('接通：一般開關，亮暗跟著雲端值；送的欄位在 GROUP_SET_FIELDS', () => {
     const front = loadFrontend();
-    const off = front.call('sysGroupsHtml', { rows: [ROW], memo: { ready: true } });
+    const off = front.call('sysGroupsHtml', { rows: [ROW], memo: { ready: true, allowed_ids: ['Cg'] } });
     assert.match(off, /class="" onclick="setGroupFlag\(0,'cmd_memo'\)">📝 幫我記<\/button>/);
-    const on = front.call('sysGroupsHtml', { rows: [Object.assign({}, ROW, { cmd_memo: 'TRUE' })], memo: { ready: true } });
+    const on = front.call('sysGroupsHtml', { rows: [Object.assign({}, ROW, { cmd_memo: 'TRUE' })], memo: { ready: true, allowed_ids: ['Cg'] } });
     assert.match(on, /class="on" onclick="setGroupFlag\(0,'cmd_memo'\)">📝 幫我記<\/button>/);
     assert.ok(env().read('GROUP_SET_FIELDS').includes('cmd_memo'));
   });
 
   test('已經開著但尚未接通：顯示尚未接通，仍可以按下去關掉', () => {
-    const html = loadFrontend().call('sysGroupsHtml', { rows: [Object.assign({}, ROW, { cmd_memo: 'TRUE' })], memo: { ready: false } });
+    const html = loadFrontend().call('sysGroupsHtml', { rows: [Object.assign({}, ROW, { cmd_memo: 'TRUE' })], memo: { ready: false, allowed_ids: ['Cg'] } });
     assert.match(html, /class="on" onclick="setGroupFlag\(0,'cmd_memo'\)"[^>]*>📝 幫我記・尚未接通/);
   });
 
@@ -236,12 +236,118 @@ describe('前端：群組設定的「📝 幫我記」', () => {
     const e = loadFrontend({ fetchImpl: ({ body }) => { sent.push(body); return { json: () => Promise.resolve({ error: 'memo_not_ready', reason: 'verified_stale' }) }; } });
     e.raw('myLineId = "' + ADMIN_ID + '"; deviceToken = "tok"; localOnly = false; syncFromCloud = function(){}');
     e.raw('roster = [{line_id:"' + ADMIN_ID + '", is_active:"TRUE", is_admin:"TRUE"}]; rosterStatus = "ok"');
-    e.raw('sysData.groups = {rows:[{group_id:"Cg", name:"首輪群組", is_active:"TRUE", cmd_memo:""}], memo:{ready:true}}');
+    e.raw('sysData.groups = {rows:[{group_id:"Cg", name:"首輪群組", is_active:"TRUE", cmd_memo:""}], memo:{ready:true, allowed_ids:["Cg"]}}');
     await e.callRaw('setGroupFlag', 0, 'cmd_memo');
     const g = sent.find((b) => b.action === 'groupSet');
     assert.deepEqual([g.field, g.value, g.trigger], ['cmd_memo', true, 'write']);
     assert.equal(e.raw('sysData.groups.rows[0].cmd_memo'), '');
     assert.equal(e.raw('sysData.groups.memo.ready'), false);
     assert.ok(e.toasts.some((t) => /尚未接通/.test(t)));
+  });
+});
+
+/* ========================================================================== */
+describe('續做二：src_event 由伺服器保留（App 編輯不能洗掉或偽造）', () => {
+
+  function ready() {
+    const e = env({ groupHeaders: OLD_GROUP_H.concat('cmd_memo') });
+    e.sheets.line_groups.values[1][OLD_GROUP_H.length] = 'TRUE';
+    return e;
+  }
+  const upsert = (e, record) => e.call('pwaUpsert_', { sheet: 'notes', action: 'upsert', record }, { line_id: OWNER, user: { line_id: OWNER, is_active: 'TRUE', feat_notes: 'TRUE' } }, e.sheets.notes);
+
+  test('編輯既有群組雜記（不帶 src_event）→ 鍵還在；清空快取後同一事件重送仍只一筆', () => {
+    const e = ready();
+    assert.deepEqual(post(e, '幫我記/原文', { id: 'EVedit' }), ['記下了']);
+    const rec = e.sheets.notes.toRecords()[0];
+    const edited = Object.assign({}, rec, { text: '改過的內容' });
+    delete edited.src_event;                              // 舊版 App 不知道這一欄
+    upsert(e, edited);
+    const after = e.sheets.notes.toRecords();
+    assert.equal(after.length, 1);
+    assert.deepEqual([after[0].text, after[0].src_event], ['改過的內容', 'line:EVedit']);
+    e.cache.evict('');
+    assert.deepEqual(post(e, '幫我記/原文', { id: 'EVedit' }), []);
+    assert.equal(e.sheets.notes.toRecords().length, 1);
+  });
+
+  test('編輯時帶空白或別的 src_event：不採用，沿用雲端原值', () => {
+    const e = ready();
+    post(e, '幫我記/原文', { id: 'EVforge' });
+    const rec = e.sheets.notes.toRecords()[0];
+    upsert(e, Object.assign({}, rec, { src_event: '' }));
+    assert.equal(e.sheets.notes.toRecords()[0].src_event, 'line:EVforge');
+    upsert(e, Object.assign({}, rec, { src_event: 'line:EVother' }));
+    assert.equal(e.sheets.notes.toRecords()[0].src_event, 'line:EVforge');
+  });
+
+  test('App 新增雜記帶 src_event：寫成空白（不能預先佔掉一個事件鍵）', () => {
+    const e = ready();
+    e.sheets.notes.values[0].push('src_event');
+    upsert(e, { id: 9001, text: 'App 新增', created_at: '2026-12-16T00:00:00Z', line_id: OWNER, src_event: 'line:EVsquat' });
+    assert.equal(e.sheets.notes.toRecords()[0].src_event, '');
+    assert.deepEqual(post(e, '幫我記/之後才來', { id: 'EVsquat' }), ['記下了']);
+    assert.equal(e.sheets.notes.toRecords().length, 2);
+  });
+
+  test('notes 沒有 src_event 欄：App 帶了也不補欄、不寫', () => {
+    const e = ready();
+    upsert(e, { id: 9002, text: '舊表', created_at: '2026-12-16T00:00:00Z', line_id: OWNER, src_event: 'line:x' });
+    assert.ok(!e.sheets.notes.values[0].includes('src_event'));
+    assert.equal(e.sheets.notes.toRecords().length, 1);
+  });
+});
+
+/* ========================================================================== */
+describe('續做二：只有明確允許的群組能開（GROUP_MEMO_GROUP_IDS）', () => {
+  const NOW = () => new Date().toISOString();
+
+  test('沒設允許名單：接通了也不能開（memo_group_not_allowed、寫失敗 logs、不補欄）；關照樣可以', () => {
+    const e = env({ props: { group_memo_sig_ok_at: NOW(), GROUP_MEMO_GROUP_IDS: '' } });
+    assert.equal(e.call('groupSet_', ADMIN, GROUP, 'cmd_memo', true).error, 'memo_group_not_allowed');
+    assert.ok(!e.sheets.line_groups.values[0].includes('cmd_memo'));
+    assert.ok(e.transactions.some((t) => t[0] === '設定' && t[1] === '失敗' && /允許名單/.test(t[3])));
+    assert.equal(e.call('groupSet_', ADMIN, GROUP, 'cmd_memo', false).success, true);
+  });
+
+  test('名單上是別的群組：不能開', () => {
+    const e = env({ props: { group_memo_sig_ok_at: NOW(), GROUP_MEMO_GROUP_IDS: 'Cother-synthetic' } });
+    assert.equal(e.call('groupSet_', ADMIN, GROUP, 'cmd_memo', true).error, 'memo_group_not_allowed');
+  });
+
+  test('adminView 的 memo.allowed_ids 只回表上有、且在名單的群組（名單上的其他 id 不外洩）', () => {
+    const e = env({ props: { GROUP_MEMO_GROUP_IDS: GROUP + ',Cnot-in-sheet' } });
+    assert.deepEqual(e.call('adminView_', ADMIN, 'groups').memo.allowed_ids, [GROUP]);
+    assert.deepEqual(env({ props: { GROUP_MEMO_GROUP_IDS: '' } }).call('adminView_', ADMIN, 'groups').memo.allowed_ids, []);
+  });
+
+  test('Sheet 上手動勾了 cmd_memo、但群組不在名單：LINE 照樣不收、不回', () => {
+    const e = env({ groupHeaders: OLD_GROUP_H.concat('cmd_memo'), props: { GROUP_MEMO_GROUP_IDS: 'Cother-synthetic' } });
+    e.sheets.line_groups.values[1][OLD_GROUP_H.length] = 'TRUE';
+    assert.deepEqual(post(e, '幫我記/不該進來'), []);
+    assert.equal(e.sheets.notes.toRecords().length, 0);
+  });
+
+  const ROW = { group_id: 'Cg', name: '首輪群組', is_active: 'TRUE', cmd_memo: '' };
+  test('前端：接通但不在 allowed_ids → disabled「未開放」；已開著仍可關', () => {
+    const front = loadFrontend();
+    const off = front.call('sysGroupsHtml', { rows: [ROW], memo: { ready: true, allowed_ids: [] } });
+    assert.match(off, /<button class="" disabled[^>]*>📝 幫我記・未開放<\/button>/);
+    assert.doesNotMatch(off, /setGroupFlag\(0,'cmd_memo'\)/);
+    const on = front.call('sysGroupsHtml', { rows: [Object.assign({}, ROW, { cmd_memo: 'TRUE' })], memo: { ready: true } });
+    assert.match(on, /class="on" onclick="setGroupFlag\(0,'cmd_memo'\)"[^>]*>📝 幫我記・未開放/);
+  });
+
+  test('前端：後端回 memo_group_not_allowed → 改回關、講明未列入允許名單', async () => {
+    const sent = [];
+    const e = loadFrontend({ fetchImpl: ({ body }) => { sent.push(body); return { json: () => Promise.resolve({ error: 'memo_group_not_allowed' }) }; } });
+    e.raw('myLineId = "' + ADMIN_ID + '"; deviceToken = "tok"; localOnly = false; syncFromCloud = function(){}');
+    e.raw('roster = [{line_id:"' + ADMIN_ID + '", is_active:"TRUE", is_admin:"TRUE"}]; rosterStatus = "ok"');
+    e.raw('sysData.groups = {rows:[{group_id:"Cg", name:"首輪群組", is_active:"TRUE", cmd_memo:""}], memo:{ready:true, allowed_ids:["Cg"]}}');
+    await e.callRaw('setGroupFlag', 0, 'cmd_memo');
+    assert.ok(sent.some((b) => b.action === 'groupSet' && b.trigger === 'write'));
+    assert.equal(e.raw('sysData.groups.rows[0].cmd_memo'), '');
+    assert.equal(e.raw('sysData.groups.memo.allowed_ids.length'), 0);
+    assert.ok(e.toasts.some((t) => /允許名單/.test(t)));
   });
 });

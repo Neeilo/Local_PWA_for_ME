@@ -13,6 +13,7 @@
 |---|---|---|---|
 | `LINE_CHANNEL_ACCESS_TOKEN` | LINE Messaging API 的長期存取權杖（回覆、推播） | `line-router.gs` | LINE 回不了話 |
 | `LINE_CHANNEL_SECRET` | LINE channel secret，驗證 webhook 簽章（只有群組「幫我記/」用；要配合轉送層帶 `line_signature` 參數，見 ARCHITECTURE.md） | `line-router.gs` `lineRequestVerified_` | 群組「幫我記/」一律不寫（預設關） |
+| `GROUP_MEMO_GROUP_IDS` | 群組「幫我記/」明確允許的 LINE groupId（逗號分隔；App 開關與 LINE 寫入都只認這份） | `line-router.gs` `groupMemoAllowedGroups_` | 沒有群組能開或使用群組「幫我記/」（App 顯示「未開放」） |
 | `GROUP_MEMO_OWNER_IDS` | 群組「幫我記/」放行的擁有者 LINE userId（逗號分隔；不看 `is_admin`） | `line-router.gs` `groupMemoOwners_` | 沒有人能用群組「幫我記/」 |
 | `LINE_OA_ID` | LINE 官方帳號 ID，給前端組「開啟 LINE 傳送」按鈕 | `Code.gs` `lineOaId_` | 前端退回「複製」 |
 | `GEMINI_API_KEY` | Gemini API 金鑰 | `ai.gs`、`line-router.gs` | 選 Gemini 時 AI 失敗 |
