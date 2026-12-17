@@ -4381,14 +4381,9 @@ function adminView_(caller, what) {
   if (what === 'groups') {
     var all = readLineGroups_();
     if (!all.ok) return { error: 'read_failed', message: all.error };
-    // memo：群組「幫我記」接通了沒（NL-1216-GROUP-MEMO）。App 用它顯示「尚未接通」；真正擋人的是 groupSet_
-    // memo.allowed_ids：明確允許的群組（指令碼屬性 GROUP_MEMO_GROUP_IDS），只回表上有的，不多帶別的 id
-    var memo = groupMemoReadinessSafe_();
-    var allowed = groupMemoAllowedSafe_();
-    memo.allowed_ids = all.rows.map(function (r) { return keyValue_(r.record.group_id); })
-      .filter(function (gid) { return gid && allowed[gid]; });
+    // memo：群組「幫我記」的綁定狀態（NL-1216-GROUP-MEMO）。App 依它決定按鈕能不能按；真正擋人的是 groupSet_
     return { success: true, rows: all.rows.map(function (r) { return plainRecord_(r.record, LINE_GROUPS_HEADERS); }),
-             memo: memo };
+             memo: typeof groupMemoView_ === 'function' ? groupMemoView_(caller, all) : null };
   }
   if (what === 'config') {
     var cfg = configRows_(ss);
@@ -4414,48 +4409,14 @@ function groupSet_(caller, groupId, field, value) {
   if (!id || !hit) return { error: 'group_not_found' };
   var v = value === true ? 'TRUE' : '';
   var headers = all.headers;
-  if (field === 'cmd_memo') {
-    // 群組「幫我記」（NL-1216-GROUP-MEMO）：後端沒確認 LINE 驗證接通前不能開（關永遠可以）；
-    // bot 已離開的群組也不能開。舊表沒有 cmd_memo 欄：要開才補欄（空白＝關），要關就什麼都不用寫
-    if (v) {
-      var ready = groupMemoReadinessSafe_();
-      if (!ready.ready) {
-        try { logTransaction_(SETTINGS_LOG_SOURCE, '失敗', 'groupSet ' + (hit.record.name || id), 'cmd_memo 尚未接通，不能開（' + ready.reason + '）', 'group_id=' + id, '', caller.line_id); } catch (err) {}
-        return { error: 'memo_not_ready', reason: ready.reason };
-      }
-      if (!groupMemoAllowedSafe_()[id]) {
-        try { logTransaction_(SETTINGS_LOG_SOURCE, '失敗', 'groupSet ' + (hit.record.name || id), 'cmd_memo 這個群組未列入允許名單，不能開', 'group_id=' + id, '', caller.line_id); } catch (err) {}
-        return { error: 'memo_group_not_allowed' };
-      }
-      if (keyValue_(hit.record.left_at)) return { error: 'group_left' };
-      ensureColumnsOnSheet_(all.sheet, ['cmd_memo']);
-      headers = sheetHeaders_(all.sheet);
-    } else if (headers.indexOf('cmd_memo') === -1) {
-      return { success: true, group_id: id, field: field, value: '' };
-    }
-  }
+  // 群組「幫我記」＝本人綁定（line-router.gs）。那個檔不在就不能改（fail-closed）
+  if (field === 'cmd_memo') return typeof groupMemoSet_ === 'function' ? groupMemoSet_(caller, all, hit, id, !!v) : { error: 'memo_unavailable' };
   setDeviceFields_(all.sheet, headers, hit.row, (function () {
     var p = { updated_at: new Date().toISOString() }; p[field] = v; return p;
   })());
   invalidateLineGroupsCache_();          // LINE 的三道門立刻看到新設定，不等快取過期
   settingsLog_(caller, 'groupSet ' + (hit.record.name || id), field + ' → ' + (v ? '開' : '關'), 'group_id=' + id);
   return { success: true, group_id: id, field: field, value: v };
-}
-
-/** 明確允許開「幫我記」的群組；line-router.gs 不在或讀不到＝沒有任何群組（fail-closed） */
-function groupMemoAllowedSafe_() {
-  try {
-    if (typeof groupMemoAllowedGroups_ === 'function') return groupMemoAllowedGroups_();
-  } catch (err) {}
-  return {};
-}
-
-/** line-router.gs 不在（只載 Code.gs 的環境）就當沒接通：fail-closed */
-function groupMemoReadinessSafe_() {
-  try {
-    if (typeof groupMemoReadiness_ === 'function') return groupMemoReadiness_();
-  } catch (err) {}
-  return { ready: false, reason: 'unavailable', verified_at: '' };
 }
 
 /** _expense_config 整張讀進來（附列號）；分頁不存在就建表寫初版，跟 expenseConfig_ 同一條規則 */
