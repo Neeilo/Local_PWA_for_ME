@@ -44,7 +44,7 @@ function guideRegistry_() {
       writers: 'LINE 一對一貼網址（IG 登記 pending、其他只存連結）、排程總管 clips 工作（抓取、存 Drive、重試、合併）、PWA clipRetry／clipDelete／clipRead／clipReadState／clipNote／clipAi／clipAdd／clipCategory／clipOcr／clipVision（只限擁有者）',
       readers: 'PWA（只回自己的列）', key: 'id', adr: '020' },
     { sheet: 'notes', category: '資料', purpose: '雜記（[類別] 內容；類別可空白，之後在 App 按 🏷️ 補）',
-      writers: 'PWA（新增、刪除、🏷️ 事後分類）、LINE「幫我記/」（一對一；群組只限 App 綁定的唯一群組＋綁定的本人＋cmd_memo，不帶類別、text 欄純文字、事件鍵寫在 src_event 欄）', readers: 'PWA、「查/」、搜尋',
+      writers: 'PWA（新增、刪除、🏷️ 事後分類）、LINE「幫我記/」（一對一；群組只限部署端指定、且本人在 App 綁定的唯一群組＋唯一本人＋cmd_memo，不帶類別、text 欄純文字、事件鍵寫在 src_event 欄）', readers: 'PWA、「查/」、搜尋',
       key: 'id', adr: '' },
     { sheet: WIDGET_CONFIG_SHEET, category: '資料', purpose: '2.0 總覽的個人設定，一人一列：Widget 順序／隱藏／釘選、Apps 常用／隱藏、天氣地點（縣市＋鄉鎮）、首頁股票 pin（stock_pins，最多 4 檔，ADR-023）',
       writers: 'PWA 2.0（只走 widgetConfigSet，只能改自己那列）；「初始化」建表', readers: 'PWA 開機（boot 只帶自己那列）、天氣排程（彙整要抓哪些地點）',

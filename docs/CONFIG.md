@@ -12,8 +12,8 @@
 | 鍵 | 用途 | 讀取位置 | 沒設時 |
 |---|---|---|---|
 | `LINE_CHANNEL_ACCESS_TOKEN` | LINE Messaging API 的長期存取權杖（回覆、推播） | `line-router.gs` | LINE 回不了話 |
-| `GROUP_MEMO_GROUP_IDS` | （選用）部署端再收窄群組「幫我記/」能綁的 LINE groupId（逗號分隔）。只能更窄：綁定的群組也要在名單內 | `line-router.gs` `groupMemoAllowedGroups_` | 不另外限定；仍要 App 綁定（`group_memo_binding`） |
-| `GROUP_MEMO_OWNER_IDS` | （選用）部署端再收窄能當「幫我記」本人的 LINE userId（逗號分隔）。只能更窄 | `line-router.gs` `groupMemoOwners_` | 不另外限定；仍要 App 綁定 |
+| `GROUP_MEMO_GROUP_IDS` | **（必填才能用）** 群組「幫我記/」唯一核准的 LINE groupId，**剛好一個**。App 只能綁這個群組；綁定的群組也要跟它一致才寫。真實 ID 只放這裡，不進 repo／Slack | `line-router.gs` `groupMemoConfig_` | 沒設、空白、超過一個、讀不到＝誰都不能開、不能寫（fail-closed） |
+| `GROUP_MEMO_OWNER_IDS` | **（必填才能用）** 能當群組「幫我記」本人的 LINE userId，**剛好一個**。只有這個人能在 App 綁定，也只有他在核准群組傳才寫；其他管理者不能替代 | `line-router.gs` `groupMemoConfig_` | 同上：沒設定完成＝整個功能關，不退回「任何管理者」 |
 | `LINE_OA_ID` | LINE 官方帳號 ID，給前端組「開啟 LINE 傳送」按鈕 | `Code.gs` `lineOaId_` | 前端退回「複製」 |
 | `GEMINI_API_KEY` | Gemini API 金鑰 | `ai.gs`、`line-router.gs` | 選 Gemini 時 AI 失敗 |
 | `GEMINI_MODEL` | 覆寫 Gemini 模型（選填） | `ai.gs`、`line-router.gs` | 用程式預設 |
@@ -33,7 +33,7 @@
 | `clip_focus_` | 「我的關注」：每人一份（鍵＝`clip_focus_`＋line_id），週報送 AI 當判斷標準（ADR-028；內容不進 logs、不進 repo） | `clip-report.gs`（`CLIP_FOCUS_PREFIX`） | 空白＝用通用標準 |
 | `clip_report_state` | 圖書館週報排程：這一週（週五日期）已經排過哪些人（JSON） | `clip-report.gs`（`CLIP_REPORT_STATE_KEY`） | 還沒排過 |
 | `clips_settings` | 圖書館設定：IG／Threads 存不存圖片、影片，「本月超過上限仍繼續抓」的月份（JSON；管理者在圖書館設定改） | `clips.gs`（`CLIPS_SETTINGS_KEY`） | IG 都存、Threads 存圖不存影片、不強制 |
-| `group_memo_binding` | 群組「幫我記/」唯一核准的群組與本人（JSON：`group_id`、`owner_id`、`at`）。**程式自己寫**：本人在 App 群組設定按開「📝 幫我記」時綁定自己，本人關掉時清除；不要手動填 | `line-router.gs`（`GROUP_MEMO_BINDING_KEY`、`groupMemoSet_`） | 沒有人能用群組「幫我記/」（預設關） |
+| `group_memo_binding` | 群組「幫我記/」唯一核准的群組與本人（JSON：`group_id`、`owner_id`、`at`）。**程式自己寫**：本人在 App 群組設定按開「📝 幫我記」時綁定自己，本人關掉時清除；跟 `GROUP_MEMO_OWNER_IDS`／`GROUP_MEMO_GROUP_IDS` 不一致的綁定一律當沒綁；不要手動填 | `line-router.gs`（`GROUP_MEMO_BINDING_KEY`、`groupMemoSet_`） | 沒有人能用群組「幫我記/」（預設關） |
 | `clips_threads_usage` | Threads 本月估算用量（列數×單價；JSON） | `clips.gs`（`CLIPS_THREADS_USAGE_KEY`） | 本月 0 |
 | `clips_paused_month` | 已寫過「本月 Apify 達上限、收藏暫停」logs 的月份（一個月只寫一次） | `clips.gs`（`CLIPS_PAUSED_KEY`） | 還沒寫過 |
 | `clips_threads_backfill` | 「初始化」把只存連結的 Threads 轉成等待抓取，做完的時間（只跑一次） | `clips.gs`（`CLIPS_THREADS_BACKFILL_KEY`） | 還沒做 |

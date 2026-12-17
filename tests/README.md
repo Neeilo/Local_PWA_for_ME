@@ -152,8 +152,8 @@
 | `email-frontend.test.mjs` | 身份與配對 | 自己的 email 設定（前端） |
 | `line-quick-note.test.mjs` | 雜記、LINE 入口 | LINE「幫我記/」與 App 雜記事後分類 |
 | `line-source.test.mjs` | LINE 入口 | 訊息來源：一對一、群組、多人聊天室 |
-| `line-group-memo.test.mjs` | 雜記、LINE 入口 | 群組「幫我記/」：沒綁定＝不收、只有綁定的本人＋群組、部署端名單只能更窄、重送只寫一次、純文字、不回貼正文、一對一回歸 |
-| `line-group-memo-toggle.test.mjs` | 雜記、LINE 入口、系統設定 | 群組設定「📝 幫我記」＝本人綁定唯一群組：不能替別人綁或改綁、一次一個群組、關永遠可以、App 與後端同規則；App 綁定到 LINE 寫入整條路；快取清空後同一事件仍只寫一筆 |
+| `line-group-memo.test.mjs` | 雜記、LINE 入口 | 群組「幫我記/」：沒綁定＝不收、只有綁定的本人＋群組、部署端的唯一本人／唯一群組沒設或不唯一＝不收、重送只寫一次、純文字、不回貼正文、一對一回歸 |
+| `line-group-memo-toggle.test.mjs` | 雜記、LINE 入口、系統設定 | 群組設定「📝 幫我記」＝本人綁定唯一群組：只有部署端指定的本人、只能綁核准群組（其他管理者先開、本人點錯群組都擋）、不能替別人綁或改綁、一次一個群組、關永遠可以、App 與後端同規則；App 綁定到 LINE 寫入整條路；快取清空後同一事件仍只寫一筆 |
 | `perf-tuning.test.mjs` | 效能紀錄、LINE 入口 | 效能調整（設定更新、LINE 按鈕反應） |
 | `rd-clip-probe.test.mjs` | 圖書館（探針） | 收藏擷取探針 probeClipSources |
 | `sheet-guide.test.mjs` | _guide | _guide 產生、備註保留、未登記標示、PWA 寫不進去 |

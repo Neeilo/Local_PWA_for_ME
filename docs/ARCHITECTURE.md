@@ -49,7 +49,7 @@ PR（base 為 `main`）→ `pr-check`（測試、密鑰掃描、外部呼叫出�
 - 因此 LINE 入口唯一的防線是 `writeGate_` 白名單：只有啟用中成員的 userId 發出的事件會被處理。**任何成員的 LINE userId 都不能出現在公開位置**（repo、文件、PR、issue）。
 - 偽造的事件看不到回覆：回覆是送到 LINE 平台的 reply token，不會回到發出請求的人。
 - LINE 事件目前沒有以 `webhookEventId` 去重；同一事件到達兩次會寫兩列（Phase 2 候選）。群組「幫我記/」例外：同一個 `webhookEventId` 只寫一次（事件鍵跟雜記同一次寫進 `notes.src_event`，見 DATA.md）。
-- **群組「幫我記/」（NL-1216-GROUP-MEMO）沿用同一套信任模型**：不驗簽、不需要轉送層（2026-12-17 決定沿用舊架構，先前的 `line_signature` 驗簽分支已移除）。額外收窄的是「誰、哪裡」：只有在 App 由本人親手綁定的唯一群組、由綁定的本人傳才寫，綁定存在指令碼屬性 `group_memo_binding`；管理者身分不能替代本人。殘留風險跟其他群組指令一樣：知道 exec 網址、本人 userId 與群組 id 的人可以偽造事件，所以這三個都不能出現在公開位置。
+- **群組「幫我記/」（NL-1216-GROUP-MEMO）沿用同一套信任模型**：不驗簽、不需要轉送層（2026-12-17 決定沿用舊架構，先前的 `line_signature` 驗簽分支已移除）。額外收窄的是「誰、哪裡」：本人與群組由部署端的指令碼屬性 `GROUP_MEMO_OWNER_IDS`／`GROUP_MEMO_GROUP_IDS` 各指定剛好一個（沒設定＝整個功能關，不靠「誰先按」）；本人再在 App 親手綁定（`group_memo_binding`），三者一致才寫；管理者身分不能替代本人。殘留風險跟其他群組指令一樣：知道 exec 網址、本人 userId 與群組 id 的人可以偽造事件，所以這三個都不能出現在公開位置。
 
 ## 效能原則
 

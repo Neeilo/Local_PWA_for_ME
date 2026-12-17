@@ -3510,12 +3510,13 @@ function sysWarnHtml(w){
 
 /* 群組：啟用＋指令開關＋推播開關（比照成員與權限的開關鈕）。ADR-030：📚 圖書館收藏（cmd_clips）、📊 週報推群組（notify_clips）
    NL-1216-GROUP-MEMO：📝 幫我記（cmd_memo）＝本人綁定唯一群組。按開＝把「自己」綁到這個群組；
+   本人與群組都要是部署端設定的唯一那一個（沒設定＝全部未開放，allowed_ids 不是陣列也當未開放）；
    後端（adminView／groupSet 的 memo）說不能綁就灰掉，已開著的仍可以關。這只是畫面提示——真正擋的是後端 groupSet_ */
 const MEMO_ERR={
   memo_bound_other:'已由另一位成員綁定，只有他本人能開',
   memo_other_group:'你已綁定另一個群組，一次只能一個；先關掉那個',
-  memo_owner_only:'只有本人（白名單啟用、有雜記權限）能綁定',
-  memo_group_not_allowed:'這個群組未列入允許名單',
+  memo_owner_only:'只有部署端指定的本人（白名單啟用、有雜記權限）能綁定',
+  memo_group_not_allowed:'這個群組不是核准的群組',
   memo_unavailable:'後端沒有「幫我記」功能'
 };
 function memoState(g,memo){
@@ -3524,7 +3525,7 @@ function memoState(g,memo){
   if(m.group_id===gid) return m.mine?{ok:true}:{ok:false,label:'已由他人綁定',why:MEMO_ERR.memo_bound_other};
   if(m.bound) return {ok:false,label:'已綁定其他群組',why:m.mine?MEMO_ERR.memo_other_group:MEMO_ERR.memo_bound_other};
   if(!m.can_claim) return {ok:false,label:'未開放',why:MEMO_ERR.memo_owner_only};
-  if(Array.isArray(m.allowed_ids)&&m.allowed_ids.indexOf(gid)===-1) return {ok:false,label:'未開放',why:MEMO_ERR.memo_group_not_allowed};
+  if(!Array.isArray(m.allowed_ids)||m.allowed_ids.indexOf(gid)===-1) return {ok:false,label:'未開放',why:MEMO_ERR.memo_group_not_allowed};
   if(g.left_at) return {ok:false,label:'未開放',why:'bot 已離開這個群組'};
   return {ok:true};
 }

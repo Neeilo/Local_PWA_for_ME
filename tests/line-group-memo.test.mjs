@@ -5,7 +5,8 @@
  *   - 信任模型沿用既有群組指令（Neil 2026-12-17 拍板「沿用舊架構」）：不要求驗簽或轉送層，
  *     但只有「綁定的本人」在「綁定的唯一群組」傳才寫；is_admin、一般成員、別的群組都不行。
  *     沒綁定＝沒有人能用（預設關）
- *   - 部署端另設 GROUP_MEMO_GROUP_IDS／GROUP_MEMO_OWNER_IDS 時，也要在名單內（只能更窄，不能放寬）
+ *   - 還要等於部署端設定的唯一本人／唯一群組（GROUP_MEMO_OWNER_IDS／GROUP_MEMO_GROUP_IDS 各剛好一個）；
+ *     沒設、多於一個、跟綁定不一致 → 一律不收（fail-closed，不靠搶先綁定）
  *   - 既有雜記門（白名單啟用、模組開關、feat_notes）照樣要過
  *   - 只替發話者本人新增未分類雜記；群組只回「記下了」，成功失敗都不回貼正文；
  *     logs 不寫正文、userId、群組 id
@@ -52,7 +53,7 @@ function env({ notesOff = false, ownerActive = 'TRUE', ownerNotes = 'TRUE', prop
   if (notesOff) sheets._module_registry = new FakeSheet('_module_registry', [REG_H, ['notes', '雜記', '', '', 'FALSE', '', 'lazy', 10]]);
   const e = loadCodeGs({
     cache: true, autoNumber, extraFiles: ['line-router.gs', 'sheet-guide.gs'], sheets,
-    properties: Object.assign({ group_memo_binding: bind(GROUP, OWNER) }, props),
+    properties: Object.assign({ group_memo_binding: bind(GROUP, OWNER), GROUP_MEMO_OWNER_IDS: OWNER, GROUP_MEMO_GROUP_IDS: GROUP }, props),
     overrides: {
       lineReply_: (_t, msg) => { replies.push(msg); },
       clipLineReply_: (...args) => { clipCalls.push(args); return '圖書館收到了'; }
@@ -178,11 +179,23 @@ describe('群組「幫我記/」：綁定以外一律不寫、不回、不留 lo
     assert.equal(notesOf(e).length, 0);
   });
 
-  test('部署端名單只能更窄：有設 GROUP_MEMO_OWNER_IDS／GROUP_MEMO_GROUP_IDS 而綁定不在名單內＝不收；在名單內照常', () => {
-    assert.deepEqual(post(env({ props: { GROUP_MEMO_OWNER_IDS: 'Uelse-synthetic' } }), [event({ text: '幫我記/x' })]), []);
-    assert.deepEqual(post(env({ props: { GROUP_MEMO_GROUP_IDS: 'Celse-synthetic' } }), [event({ text: '幫我記/x' })]), []);
-    const ok = env({ props: { GROUP_MEMO_OWNER_IDS: OWNER + ',Uelse-synthetic', GROUP_MEMO_GROUP_IDS: GROUP } });
-    assert.deepEqual(post(ok, [event({ text: '幫我記/在名單內' })]), ['記下了']);
+  test('部署端的唯一本人／唯一群組：沒設、設成別人、多於一個、跟綁定不一致＝不收；剛好一致才寫', () => {
+    const cases = [
+      { GROUP_MEMO_OWNER_IDS: '' }, { GROUP_MEMO_GROUP_IDS: '' },
+      { GROUP_MEMO_OWNER_IDS: 'Uelse-synthetic' }, { GROUP_MEMO_GROUP_IDS: 'Celse-synthetic' },
+      { GROUP_MEMO_OWNER_IDS: OWNER + ',Uelse-synthetic' }, { GROUP_MEMO_GROUP_IDS: GROUP + ',' + OTHER }
+    ];
+    for (const props of cases) {
+      const e = env({ props });
+      assert.deepEqual(post(e, [event({ text: '幫我記/x' })]), [], JSON.stringify(props));
+      assert.equal(notesOf(e).length, 0, JSON.stringify(props));
+    }
+    // 綁定被別的管理者搶先寫進去（跟部署端設定不一致）：不收，即使發話者就是綁定上的那個人
+    const grabbed = env({ props: { group_memo_binding: bind(GROUP, ADMIN) } });
+    assert.deepEqual(post(grabbed, [event({ userId: ADMIN, text: '幫我記/搶先' })]), []);
+    assert.equal(notesOf(grabbed).length, 0);
+    const ok = env({ props: { GROUP_MEMO_OWNER_IDS: ' ' + OWNER + ' , ' + OWNER } });
+    assert.deepEqual(post(ok, [event({ text: '幫我記/設定一致' })]), ['記下了'], '同一個 id 重複、前後空白也算剛好一個');
   });
 
   test('不需要驗簽：舊的 line_signature 參數有沒有、對不對都不影響結果', () => {
