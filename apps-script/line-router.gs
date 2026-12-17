@@ -2662,8 +2662,7 @@ function groupMessageReply_(text, source, userId) {
 /*   2. 群組啟用、bot 沒離開、cmd_memo 打勾（新欄空白＝關）                       */
 /*   3. 綁定（指令碼屬性 group_memo_binding，App 由本人親手綁）：                 */
 /*      這個群組＝綁定的那一個群組，發話者＝綁定的本人（不看 is_admin）            */
-/*      也要等於部署端設定的唯一本人／唯一群組（GROUP_MEMO_OWNER_IDS／GROUP_IDS）  */
-/*      這兩個沒設、設了不只一個、讀不到 → 一律不收（fail-closed，不靠搶先點）      */
+/*      部署端另有 GROUP_MEMO_GROUP_IDS／GROUP_MEMO_OWNER_IDS 時，也要在名單內     */
 /*   4. 白名單啟用中、雜記模組開著、有 feat_notes（跟一對一同一套）               */
 /*   5. 內容不是空白、事件有 webhookEventId、事件不超過 6 小時                     */
 /*   6. 同一個 webhookEventId 只寫一次（鎖＋快取＋notes.src_event）               */
@@ -2698,26 +2697,29 @@ function isGroupMemoCommand_(text) {
   return slash !== -1 && t.slice(0, slash).trim() === GROUP_MEMO_PREFIX;
 }
 
-/**
- * 唯一核准的本人與群組（部署端在指令碼屬性設定，App 不能改；真實 ID 不進 repo）：
- *   GROUP_MEMO_OWNER_IDS＝本人的 LINE userId、GROUP_MEMO_GROUP_IDS＝核准群組的 groupId。
- * 每一個都必須「剛好一個」：沒設、空白、超過一個、讀不到 → ''＝沒有人能綁、沒有人能寫（fail-closed）。
- * 為什麼：名單沒設時若退回「任何符合條件的管理者」，就變成誰先按誰當本人、還能挑群組（續做四）
- */
-function groupMemoSingleProp_(key) {
+/** 部署端另外限定的本人名單（指令碼屬性 GROUP_MEMO_OWNER_IDS，逗號或空白分隔）。沒設＝不另外限定（仍要綁定） */
+function groupMemoOwners_() {
+  var out = {};
   try {
-    var ids = String(PropertiesService.getScriptProperties().getProperty(key) || '')
-      .split(/[,，\s]+/).map(function (x) { return x.trim(); }).filter(Boolean);
-    var uniq = ids.filter(function (x, i) { return ids.indexOf(x) === i; });
-    return uniq.length === 1 ? uniq[0] : '';
-  } catch (err) { return ''; }
+    String(PropertiesService.getScriptProperties().getProperty('GROUP_MEMO_OWNER_IDS') || '')
+      .split(/[,，\s]+/).forEach(function (x) { x = x.trim(); if (x) out[x] = true; });
+  } catch (err) { return {}; }
+  return out;
 }
 
-/** { owner, group }：兩個都有才算設定完成；任一缺 → 兩個都當空（整個功能關） */
-function groupMemoConfig_() {
-  var owner = groupMemoSingleProp_('GROUP_MEMO_OWNER_IDS');
-  var group = groupMemoSingleProp_('GROUP_MEMO_GROUP_IDS');
-  return owner && group ? { owner: owner, group: group } : { owner: '', group: '' };
+/** 部署端另外限定的群組名單（指令碼屬性 GROUP_MEMO_GROUP_IDS，逗號或空白分隔）。沒設＝不另外限定（仍要綁定） */
+function groupMemoAllowedGroups_() {
+  var out = {};
+  try {
+    String(PropertiesService.getScriptProperties().getProperty('GROUP_MEMO_GROUP_IDS') || '')
+      .split(/[,，\s]+/).forEach(function (x) { x = x.trim(); if (x) out[x] = true; });
+  } catch (err) { return {}; }
+  return out;
+}
+
+/** 名單沒設＝不另外限定；有設就要在名單內。讀不到屬性：groupMemoOwners_／AllowedGroups_ 回空＝不限定，所以另判 */
+function groupMemoListed_(list, id) {
+  return !Object.keys(list).length || list[id] === true;
 }
 
 /**
@@ -2735,20 +2737,11 @@ function groupMemoBinding_() {
   } catch (err) { return null; }
 }
 
-/**
- * 有效的綁定：要跟部署端的唯一本人／唯一群組一致才算。不一致（設定改了、舊的別人綁定、沒設定）→ null，
- * 等於沒綁：寫入不收、App 顯示未綁、本人可以重新綁（覆寫掉失效的那一筆）
- */
-function groupMemoValidBinding_() {
-  var cfg = groupMemoConfig_(), b = groupMemoBinding_();
-  if (!b || !cfg.owner || b.owner_id !== cfg.owner || b.group_id !== cfg.group) return null;
-  return b;
-}
-
-/** 這個群組＋這個人能不能用群組「幫我記」（綁定＋部署端的唯一本人／唯一群組）。LINE 寫入用這一條 */
+/** 這個群組＋這個人能不能用群組「幫我記」（綁定＋部署端名單）。LINE 寫入與 App 顯示都用這一條 */
 function groupMemoAuthorized_(groupId, userId) {
-  var b = groupMemoValidBinding_();
-  return !!b && b.group_id === groupId && b.owner_id === userId;
+  var b = groupMemoBinding_();
+  if (!b || b.group_id !== groupId || b.owner_id !== userId) return false;
+  return groupMemoListed_(groupMemoAllowedGroups_(), groupId) && groupMemoListed_(groupMemoOwners_(), userId);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -2757,9 +2750,11 @@ function groupMemoAuthorized_(groupId, userId) {
 /* 開：管理者親手按，把「自己」（裝置 token 認出的 caller.line_id）綁到這一個群組。  */
 /*     不能替別人綁；已經有人綁了，別人不能改綁；自己已綁別的群組，要先關那個。     */
 /*     還要：自己在白名單啟用中、有 feat_notes；群組 bot 沒離開；                   */
-/*     而且 caller＝部署端設定的唯一本人、群組＝唯一核准群組；沒設定＝誰都不能開。  */
-/* 關：任何管理者都能關（出事要能立刻關）。本人關＝解除綁定；別人關＝只關開關、     */
-/*     綁定留著（別人不能趁機改綁成自己）。                                       */
+/*     部署端有設 GROUP_MEMO_GROUP_IDS／GROUP_MEMO_OWNER_IDS 時也要在名單內。      */
+/* 關：任何管理者都能關（出事要能立刻關）。關掉綁定的那個群組＝解除綁定，          */
+/*     不管是本人還是別的管理者關的（Neil 09:46：App 管理者權限就是設定授權，        */
+/*     解除綁定也只走 App，不需要進 GAS 刪屬性）。解除後，誰再開就綁誰自己。         */
+/*     綁定的群組已經不在表上（被刪列）＝失效綁定，不擋別人開。                     */
 /* 綁定存在指令碼屬性 group_memo_binding（真實 ID 只在這裡，不進 repo）。          */
 /* -------------------------------------------------------------------------- */
 
@@ -2773,8 +2768,7 @@ function groupMemoCanClaim_(caller) {
   var u = caller.user || {};
   if (!truthy_(u.is_admin) || !truthy_(u.is_active)) return false;
   if (!canUse_(u, FEATURE_BY_SHEET.notes)) return false;
-  var owner = groupMemoConfig_().owner;
-  return !!owner && keyValue_(caller.line_id) === owner;
+  return groupMemoListed_(groupMemoOwners_(), keyValue_(caller.line_id));
 }
 
 function groupMemoSet_(caller, all, hit, id, on) {
@@ -2789,27 +2783,29 @@ function groupMemoSetLocked_(caller, all, hit, id, on) {
   if (!lock.tryLock(5000)) return { error: 'busy' };
   try {
     var me = keyValue_(caller.line_id);
-    var binding = groupMemoValidBinding_();
+    var binding = groupMemoBinding_();
+    // 綁定的群組已不在表上＝失效綁定：App 看不到、也關不掉它，所以不讓它卡住別人
+    if (binding && !all.rows.some(function (r) { return keyValue_(r.record.group_id) === binding.group_id; })) binding = null;
     var headers = all.headers;
     var props = PropertiesService.getScriptProperties();
     if (on) {
-      if (binding && binding.owner_id !== me) return groupMemoDenied_(caller, hit, id, '已由另一位成員綁定，不能改綁', 'memo_bound_other');
+      if (binding && binding.owner_id !== me) return groupMemoDenied_(caller, hit, id, '已由另一位管理者綁定，要先在 App 解除才能改綁', 'memo_bound_other');
       if (binding && binding.group_id !== id) return groupMemoDenied_(caller, hit, id, '你已綁定另一個群組，一次只能一個', 'memo_other_group');
-      if (!groupMemoCanClaim_(caller)) return groupMemoDenied_(caller, hit, id, '只有部署端指定的本人（白名單啟用、有雜記權限）能綁定', 'memo_owner_only');
-      if (groupMemoConfig_().group !== id) return groupMemoDenied_(caller, hit, id, '這個群組不是核准的群組，不能開', 'memo_group_not_allowed');
+      if (!groupMemoCanClaim_(caller)) return groupMemoDenied_(caller, hit, id, '只有本人（白名單啟用、有雜記權限）能綁定', 'memo_owner_only');
+      if (!groupMemoListed_(groupMemoAllowedGroups_(), id)) return groupMemoDenied_(caller, hit, id, '這個群組未列入允許名單，不能開', 'memo_group_not_allowed');
       if (keyValue_(hit.record.left_at)) return { error: 'group_left' };
       ensureColumnsOnSheet_(all.sheet, [GROUP_MEMO_FIELD]);
       headers = sheetHeaders_(all.sheet);
       if (!binding) props.setProperty(GROUP_MEMO_BINDING_KEY, JSON.stringify({ group_id: id, owner_id: me, at: new Date().toISOString() }));
     } else {
-      // 本人關掉自己綁的那一個群組＝解除綁定；別人關只關開關
-      if (binding && binding.owner_id === me && binding.group_id === id) props.deleteProperty(GROUP_MEMO_BINDING_KEY);
+      // 關掉綁定的那一個群組＝解除綁定（本人或別的管理者都一樣；只能從 App 這條已授權的路）
+      if (binding && binding.group_id === id) props.deleteProperty(GROUP_MEMO_BINDING_KEY);
     }
     if (headers.indexOf(GROUP_MEMO_FIELD) !== -1) {
       setDeviceFields_(all.sheet, headers, hit.row, { updated_at: new Date().toISOString(), cmd_memo: on ? 'TRUE' : '' });
     }
     invalidateLineGroupsCache_();
-    settingsLog_(caller, 'groupSet ' + (hit.record.name || id), 'cmd_memo → ' + (on ? '開（綁定本人）' : '關'), 'group_id=' + id);
+    settingsLog_(caller, 'groupSet ' + (hit.record.name || id), 'cmd_memo → ' + (on ? '開（綁定本人）' : '關（解除綁定）'), 'group_id=' + id);
     var fresh = readLineGroups_();
     return { success: true, group_id: id, field: 'cmd_memo', value: on ? 'TRUE' : '', memo: groupMemoView_(caller, fresh.ok ? fresh : all) };
   } finally {
@@ -2823,18 +2819,19 @@ function groupMemoSetLocked_(caller, all, hit, id, on) {
  *   group_id   綁的群組（只在表上有這個群組時回；不多帶別的 id）
  *   mine       綁的是不是 caller 自己（本人的 line_id 不回）
  *   can_claim  caller 能不能當本人
- *   allowed_ids 核准的群組（表上有才回，最多一個）；沒設定完成＝[]（全部未開放）
+ *   allowed_ids 部署端有設群組名單時，表上有、且在名單的群組；沒設＝null（不另外限定）
  */
 function groupMemoView_(caller, all) {
   var ids = all.rows.map(function (r) { return keyValue_(r.record.group_id); }).filter(Boolean);
-  var b = groupMemoValidBinding_();
-  var cfg = groupMemoConfig_();
+  var b = groupMemoBinding_();
+  if (b && ids.indexOf(b.group_id) === -1) b = null;   // 綁定的群組不在表上＝失效（跟 groupSet_ 同一套）
+  var list = groupMemoAllowedGroups_();
   return {
     bound: !!b,
     group_id: b && ids.indexOf(b.group_id) !== -1 ? b.group_id : '',
     mine: !!b && b.owner_id === keyValue_(caller.line_id),
     can_claim: groupMemoCanClaim_(caller),
-    allowed_ids: cfg.group && ids.indexOf(cfg.group) !== -1 ? [cfg.group] : []
+    allowed_ids: Object.keys(list).length ? ids.filter(function (gid) { return list[gid]; }) : null
   };
 }
 

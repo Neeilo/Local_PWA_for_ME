@@ -135,7 +135,7 @@
 ### `line_groups`
 - **用途**：bot 加入過的 LINE 群組：啟用、開放哪些指令、要不要推到期提醒、郵件摘要與圖書館週報。
 - **主要欄位**：`group_id`、`name`、`is_active`、`cmd_expense`、`cmd_tasks`、`cmd_query`、`cmd_gmail`、`cmd_clips`、`cmd_memo`、`notify_due`、`notify_gmail`、`notify_clips`、`joined_at`、`left_at`、`created_at`、`updated_at`。
-- **預設值**：新列 `cmd_expense`／`cmd_tasks`／`cmd_query` 為 TRUE；`notify_due`、`cmd_clips`、`notify_clips`（ADR-030，圖書館群組收藏與週報）一律空白＝關，「初始化」補欄也不會打開。`cmd_memo`（群組「幫我記/」）同樣空白＝關；沒有這一欄也等於關（「初始化」不補）。在 App 群組設定的「📝 幫我記」開關（`groupSet`）開它＝把按的人自己綁到這個群組（指令碼屬性 `group_memo_binding`；要管理者、白名單啟用、有 feat_notes，而且按的人＝`GROUP_MEMO_OWNER_IDS`、群組＝`GROUP_MEMO_GROUP_IDS`（各剛好一個，沒設定＝誰都不能開），一次只能綁一個群組，別人不能改綁），開的時候舊表才補欄；關永遠可以（本人關＝解除綁定）。
+- **預設值**：新列 `cmd_expense`／`cmd_tasks`／`cmd_query` 為 TRUE；`notify_due`、`cmd_clips`、`notify_clips`（ADR-030，圖書館群組收藏與週報）一律空白＝關，「初始化」補欄也不會打開。`cmd_memo`（群組「幫我記/」）同樣空白＝關；沒有這一欄也等於關（「初始化」不補）。在 App 群組設定的「📝 幫我記」開關（`groupSet`）開它＝把按的人自己綁到這個群組（指令碼屬性 `group_memo_binding`；要管理者、白名單啟用、有 feat_notes，一次只能綁一個群組，別人不能改綁），開的時候舊表才補欄；關永遠可以，關掉綁定的那個群組＝解除綁定（任何管理者都能從 App 解除，不用進 GAS）。
 - **專用寫入路徑**：GAS（join／leave 事件、群組第一次下指令時建列）；管理者在 App 用 `groupSet` 或直接在 Sheet 上改。
 
 ### `line_devices`
