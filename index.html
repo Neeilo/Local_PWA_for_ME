@@ -3509,16 +3509,33 @@ function sysWarnHtml(w){
 }
 
 /* 群組：啟用＋指令開關＋推播開關（比照成員與權限的開關鈕）。ADR-030：📚 圖書館收藏（cmd_clips）、📊 週報推群組（notify_clips）
-   NL-1216-GROUP-MEMO：📝 幫我記（cmd_memo）。後端（adminView 的 memo）沒說接通前顯示「尚未接通」、不能開；
-   已經開著的仍可以關。這只是畫面提示——真正擋的是後端 groupSet_ */
+   NL-1216-GROUP-MEMO：📝 幫我記（cmd_memo）＝本人綁定唯一群組。按開＝把「自己」綁到這個群組；
+   關掉綁定的那個群組＝解除綁定（任何管理者都能，從 App 就好，不用進 GAS）。
+   後端（adminView／groupSet 的 memo）說不能綁就灰掉，已開著的仍可以關。這只是畫面提示——真正擋的是後端 groupSet_ */
+const MEMO_ERR={
+  memo_bound_other:'已由另一位管理者綁定；要改綁，先到綁定的那個群組按一下解除',
+  memo_other_group:'你已綁定另一個群組，一次只能一個；先關掉那個',
+  memo_owner_only:'只有本人（白名單啟用、有雜記權限）能綁定',
+  memo_group_not_allowed:'這個群組未列入允許名單',
+  memo_unavailable:'後端沒有「幫我記」功能'
+};
+function memoState(g,memo){
+  const gid=String(g.group_id), m=memo||null;
+  if(!m) return {ok:false,label:'未開放',why:MEMO_ERR.memo_unavailable};
+  if(m.group_id===gid) return m.mine?{ok:true}:{ok:false,label:'已由他人綁定',why:MEMO_ERR.memo_bound_other};
+  if(m.bound) return {ok:false,label:'已綁定其他群組',why:m.mine?MEMO_ERR.memo_other_group:MEMO_ERR.memo_bound_other};
+  if(!m.can_claim) return {ok:false,label:'未開放',why:MEMO_ERR.memo_owner_only};
+  if(Array.isArray(m.allowed_ids)&&m.allowed_ids.indexOf(gid)===-1) return {ok:false,label:'未開放',why:MEMO_ERR.memo_group_not_allowed};
+  if(g.left_at) return {ok:false,label:'未開放',why:'bot 已離開這個群組'};
+  return {ok:true};
+}
 function memoBtnHtml(g,i,memo){
-  const on=truthy(g.cmd_memo), ready=!!(memo&&memo.ready);
-  // 只有後端明確允許的群組（memo.allowed_ids）才開得了；沒設定＝全部停用
-  const allowed=!!(memo&&Array.isArray(memo.allowed_ids)&&memo.allowed_ids.indexOf(String(g.group_id))!==-1);
-  if(ready&&allowed) return `<button class="${on?'on':''}" onclick="setGroupFlag(${i},'cmd_memo')">📝 幫我記</button>`;
-  const label=allowed?'尚未接通':'未開放', why=allowed?'LINE 驗證尚未接通':'這個群組未列入允許名單';
-  if(on) return `<button class="on" onclick="setGroupFlag(${i},'cmd_memo')" title="${why}，只能關閉">📝 幫我記・${label}</button>`;
-  return `<button class="" disabled aria-disabled="true" title="${why}，不能啟用">📝 幫我記・${label}</button>`;
+  const on=truthy(g.cmd_memo), st=memoState(g,memo);
+  const boundOther=!!(memo&&memo.group_id===String(g.group_id)&&!memo.mine);
+  if(!on && boundOther) return `<button class="" onclick="setGroupFlag(${i},'cmd_memo')" title="${esc(st.why)}，按一下解除綁定">📝 幫我記・已由他人綁定（解除）</button>`;
+  if(st.ok) return `<button class="${on?'on':''}" onclick="setGroupFlag(${i},'cmd_memo')">📝 幫我記</button>`;
+  if(on) return `<button class="on" onclick="setGroupFlag(${i},'cmd_memo')" title="${esc(st.why)}，只能關閉">📝 幫我記・${st.label}</button>`;
+  return `<button class="" disabled aria-disabled="true" title="${esc(st.why)}，不能啟用">📝 幫我記・${st.label}</button>`;
 }
 function sysGroupsHtml(d){
   if(!d.rows.length) return '<div class="empty-hint">還沒有任何群組。把 bot 邀進群組就會出現在這裡。</div>';
@@ -3535,14 +3552,22 @@ function sysGroupsHtml(d){
 /* 開關先在畫面上變（不必等雲端來回好幾秒），雲端沒存到才變回來並講明 */
 async function setGroupFlag(i, field){
   const g=((sysData.groups||{}).rows||[])[i]; if(!g) return;
-  const before=g[field], next=!truthy(before);
+  const before=g[field];
+  const memo=(sysData.groups||{}).memo;
+  const boundOther=field==='cmd_memo'&&!!(memo&&memo.group_id===String(g.group_id)&&!memo.mine);
+  // 別人綁定的群組：這顆鈕只會「關＝解除綁定」，不會變成替自己開
+  const next=boundOther?false:!truthy(before);
+  if(boundOther && !confirm('解除這個群組的「幫我記」綁定？\n解除後，綁定的那位管理者在這個群組傳「幫我記/」就不會再記；之後誰按開，就綁定誰自己。')) return;
+  // 第一次綁定要本人確認：綁了之後只有自己在這個群組傳「幫我記/」才會記進自己的雜記
+  if(field==='cmd_memo' && next && !(memo&&memo.group_id===String(g.group_id)&&memo.mine)
+     && !confirm('把「幫我記」綁定到這個群組、綁定你本人？\n之後只有你在這個群組傳「幫我記/內容」才會記進你的雜記；一次只能綁一個群組。')) return;
   g[field]=next?'TRUE':''; renderSysCard();
   let r=null;
   try{ r=await cloudPost({action:'groupSet', group_id:g.group_id, field, value:next, trigger:'write'}); }catch(e){ r=null; }
+  if(r && r.memo && sysData.groups) sysData.groups.memo=r.memo;   // 綁定狀態以後端回的為準
   if(!r || !r.success){
     g[field]=before; renderSysCard();
-    if(r&&r.error==='memo_not_ready'){ const m=(sysData.groups||{}); m.memo=Object.assign({},m.memo,{ready:false}); renderSysCard(); toast('⚠️「幫我記」尚未接通，不能啟用'); return; }
-    if(r&&r.error==='memo_group_not_allowed'){ const m=(sysData.groups||{}); const ids=((m.memo||{}).allowed_ids||[]).filter(x=>x!==String(g.group_id)); m.memo=Object.assign({},m.memo,{allowed_ids:ids}); renderSysCard(); toast('⚠️ 這個群組未列入「幫我記」允許名單，不能啟用'); return; }
+    if(r&&MEMO_ERR[r.error]){ toast('⚠️「幫我記」不能啟用：'+MEMO_ERR[r.error]); return; }
     toast('⚠️ 沒有存到雲端，已改回來'+(r&&r.error?'（'+r.error+'）':'')); return;
   }
   g[field]=r.value; renderSysCard(); toast('已更新');

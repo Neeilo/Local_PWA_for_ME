@@ -2,27 +2,24 @@
  * NL-1216-GROUP-MEMO：LINE 指定群組「幫我記/內容」
  *
  * 盯的事（為什麼）：
- *   - Apps Script 的 doPost 讀不到 HTTP 標頭，payload 自稱的 userId／groupId 誰都能偽造。
- *     所以群組這條新寫入路徑**只認簽章**：HMAC-SHA256(LINE_CHANNEL_SECRET, 原始 body) 要等於
- *     網址參數 line_signature。沒密鑰、沒參數、對不上、body 被改過 → 不回、不寫、不留 logs
- *     （未驗證的請求不能拿來灌 logs）
- *   - 預設關：群組要勾 cmd_memo、發話者要在部署端指定的 GROUP_MEMO_OWNER_IDS（is_admin 不算數），
- *     既有雜記門（白名單啟用、模組開關、feat_notes）照樣要過
+ *   - 信任模型沿用既有群組指令（Neil 2026-12-17 拍板「沿用舊架構」）：不要求驗簽或轉送層，
+ *     但只有「綁定的本人」在「綁定的唯一群組」傳才寫；is_admin、一般成員、別的群組都不行。
+ *     沒綁定＝沒有人能用（預設關）
+ *   - 部署端另設 GROUP_MEMO_GROUP_IDS／GROUP_MEMO_OWNER_IDS 時，也要在名單內（只能更窄，不能放寬）
+ *   - 既有雜記門（白名單啟用、模組開關、feat_notes）照樣要過
  *   - 只替發話者本人新增未分類雜記；群組只回「記下了」，成功失敗都不回貼正文；
  *     logs 不寫正文、userId、群組 id
  *   - 同一個 webhookEventId 重送只寫一次；text 欄是純文字（公式、數字字串原樣存）
  *   - 含網址的「幫我記/」不被圖書館群組收走；引用、空白、room、閒聊都不收
- *   - 一對一的「幫我記/」完全不變（不需要簽章）
+ *   - 一對一的「幫我記/」完全不變
  *
  * 全部用合成資料（假 ID、example.com），不打任何正式服務。跑法：npm test
  */
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
 import { loadCodeGs, FakeSheet } from './fake-apps-script.mjs';
 
-const SECRET = 'test-channel-secret';
 const OWNER = 'Uowner-synthetic';
 const ADMIN = 'Uadmin-synthetic';      // is_admin 但不是指定擁有者
 const MEMBER = 'Umember-synthetic';    // 一般成員
@@ -33,6 +30,8 @@ const USER_H = ['line_id', 'display_name', 'is_active', 'is_admin', 'feat_tasks'
 const GROUP_H = ['group_id', 'name', 'is_active', 'cmd_expense', 'cmd_tasks', 'cmd_query', 'joined_at', 'left_at', 'created_at', 'updated_at', 'cmd_clips', 'cmd_memo'];
 const NOTE_H = ['id', 'text', 'created_at', 'line_id', 'del', 'archive', 'board'];
 const REG_H = ['module_id', 'name', 'category', 'icon', 'enabled', 'permission', 'load_policy', 'sort'];
+
+const bind = (group_id, owner_id) => JSON.stringify({ group_id, owner_id, at: '2026-12-17T00:00:00Z' });
 
 function env({ notesOff = false, ownerActive = 'TRUE', ownerNotes = 'TRUE', props = {}, noNotesSheet = false, autoNumber = false } = {}) {
   const replies = [];
@@ -53,7 +52,7 @@ function env({ notesOff = false, ownerActive = 'TRUE', ownerNotes = 'TRUE', prop
   if (notesOff) sheets._module_registry = new FakeSheet('_module_registry', [REG_H, ['notes', '雜記', '', '', 'FALSE', '', 'lazy', 10]]);
   const e = loadCodeGs({
     cache: true, autoNumber, extraFiles: ['line-router.gs', 'sheet-guide.gs'], sheets,
-    properties: Object.assign({ LINE_CHANNEL_SECRET: SECRET, GROUP_MEMO_OWNER_IDS: OWNER + ', Uanother-synthetic', GROUP_MEMO_GROUP_IDS: GROUP }, props),
+    properties: Object.assign({ group_memo_binding: bind(GROUP, OWNER) }, props),
     overrides: {
       lineReply_: (_t, msg) => { replies.push(msg); },
       clipLineReply_: (...args) => { clipCalls.push(args); return '圖書館收到了'; }
@@ -71,17 +70,11 @@ function event({ userId = OWNER, groupId = GROUP, type = 'group', text, id, quot
   if (quoted) message.quotedMessageId = 'q1';
   return { type: 'message', replyToken: 'rt', webhookEventId: id || ('EV' + seq), timestamp: ts, deliveryContext: { isRedelivery: false }, source, message };
 }
-const sign = (raw, secret = SECRET) => createHmac('sha256', secret).update(raw, 'utf8').digest('base64');
-
-/** 走真的 doPost：sig＝true 用正確簽章、字串就照字面放、null 不帶參數 */
-function post(e, events, { sig = true, tamper = false } = {}) {
-  const raw = JSON.stringify({ destination: 'Ubot', events });
-  const parameter = {};
-  if (sig === true) parameter.line_signature = sign(raw);
-  else if (typeof sig === 'string') parameter.line_signature = sig;
-  const contents = tamper ? raw.replace(/首|幫我記\/[^"]*/, (m) => m + 'x') : raw;
+/** 走真的 doPost（跟正式 LINE webhook 一樣：沒有任何額外參數） */
+function post(e, events) {
+  const contents = JSON.stringify({ destination: 'Ubot', events });
   const before = e.replies.length;
-  e.call('doPost', { postData: { contents }, parameter });
+  e.call('doPost', { postData: { contents }, parameter: {} });
   return e.replies.slice(before).map((m) => (m && typeof m === 'object' ? m.text : String(m)));
 }
 const notesOf = (e) => (e.sheets.notes ? e.sheets.notes.toRecords() : []);
@@ -94,7 +87,7 @@ const noLeak = (e, body) => {
 /* ========================================================================== */
 describe('群組「幫我記/」：允許的那一條路', () => {
 
-  test('簽章對、指定群組、指定擁有者：寫一筆未分類雜記給發話者本人，群組只回「記下了」', () => {
+  test('綁定的群組、綁定的本人：寫一筆未分類雜記給發話者本人，群組只回「記下了」', () => {
     const e = env();
     const body = '週末去看那家書店 A/B';
     const replies = post(e, [event({ text: '幫我記/ ' + body + ' ' })]);
@@ -140,53 +133,63 @@ describe('群組「幫我記/」：允許的那一條路', () => {
     assert.equal(notesOf(e).length, 1);
     assert.equal(e.clipCalls.length, 0);
     // 對照：同一群組丟一般網址，圖書館照舊收（證明攔截的是「幫我記」不是整個群組）
-    post(e, [event({ text: 'https://example.com/other' })], { sig: null });
+    post(e, [event({ text: 'https://example.com/other' })]);
     assert.equal(e.clipCalls.length, 1);
   });
 });
 
 /* ========================================================================== */
-describe('群組「幫我記/」：未授權來源一律不寫、不回、不留 logs', () => {
+describe('群組「幫我記/」：綁定以外一律不寫、不回、不留 logs', () => {
 
-  const cases = [
-    ['沒帶簽章參數', { sig: null }],
-    ['簽章是錯的', { sig: sign('別的內容') }],
-    ['body 被改過（簽章是原文的）', { tamper: true }]
-  ];
-  for (const [name, opt] of cases) {
-    test(name, () => {
-      const e = env();
-      const replies = post(e, [event({ text: '幫我記/偽造的' })], opt);
-      assert.deepEqual(replies, []);
+  test('沒有綁定（正式環境初始狀態）：本人也不行', () => {
+    const e = env({ props: { group_memo_binding: '' } });
+    assert.deepEqual(post(e, [event({ text: '幫我記/沒綁定' })]), []);
+    assert.equal(notesOf(e).length, 0);
+    assert.equal(e.transactions.length, 0);
+  });
+
+  test('綁定壞掉（不是 JSON、缺欄）：當沒綁定', () => {
+    for (const bad of ['{oops', JSON.stringify({ group_id: GROUP }), JSON.stringify({ owner_id: OWNER })]) {
+      const e = env({ props: { group_memo_binding: bad } });
+      assert.deepEqual(post(e, [event({ text: '幫我記/壞掉' })]), [], bad);
       assert.equal(notesOf(e).length, 0);
-      assert.equal(e.transactions.length, 0);
-    });
-  }
-
-  test('部署端沒設 LINE_CHANNEL_SECRET：就算帶了參數也不過（預設關）', () => {
-    const e = env({ props: { LINE_CHANNEL_SECRET: '' } });
-    assert.deepEqual(post(e, [event({ text: '幫我記/沒密鑰' })]), []);
-    assert.equal(notesOf(e).length, 0);
+    }
   });
 
-  test('沒設 GROUP_MEMO_OWNER_IDS：沒有人能用', () => {
-    const e = env({ props: { GROUP_MEMO_OWNER_IDS: '' } });
-    assert.deepEqual(post(e, [event({ text: '幫我記/沒擁有者' })]), []);
-    assert.equal(notesOf(e).length, 0);
-  });
-
-  test('簽章對但不是指定擁有者：管理者（is_admin）、一般成員都不行', () => {
+  test('不是綁定的本人：管理者（is_admin）、一般成員都不行（不能用管理者身分替代本人）', () => {
     const e = env();
     for (const u of [ADMIN, MEMBER]) assert.deepEqual(post(e, [event({ userId: u, text: '幫我記/別人' })]), []);
     assert.equal(notesOf(e).length, 0);
     assert.equal(e.transactions.length, 0);
   });
 
-  test('簽章對、擁有者本人，但在其他群組（沒開 cmd_memo／bot 已離開／沒登記）或 room：不收', () => {
+  test('本人在其他群組（沒開 cmd_memo／開了但不是綁定的／bot 已離開／沒登記）或 room：不收', () => {
     const e = env();
+    e.sheets.line_groups.values[2][GROUP_H.indexOf('cmd_memo')] = 'TRUE';   // 其他群組在 Sheet 上被手動勾了
     for (const g of [OTHER, LEFT, 'Cunknown']) assert.deepEqual(post(e, [event({ groupId: g, text: '幫我記/其他群' })]), [], g);
     assert.deepEqual(post(e, [event({ type: 'room', text: '幫我記/room' })]), []);
     assert.equal(notesOf(e).length, 0);
+  });
+
+  test('綁定的群組 cmd_memo 被關掉：不收', () => {
+    const e = env();
+    e.sheets.line_groups.values[1][GROUP_H.indexOf('cmd_memo')] = '';
+    assert.deepEqual(post(e, [event({ text: '幫我記/關掉了' })]), []);
+    assert.equal(notesOf(e).length, 0);
+  });
+
+  test('部署端名單只能更窄：有設 GROUP_MEMO_OWNER_IDS／GROUP_MEMO_GROUP_IDS 而綁定不在名單內＝不收；在名單內照常', () => {
+    assert.deepEqual(post(env({ props: { GROUP_MEMO_OWNER_IDS: 'Uelse-synthetic' } }), [event({ text: '幫我記/x' })]), []);
+    assert.deepEqual(post(env({ props: { GROUP_MEMO_GROUP_IDS: 'Celse-synthetic' } }), [event({ text: '幫我記/x' })]), []);
+    const ok = env({ props: { GROUP_MEMO_OWNER_IDS: OWNER + ',Uelse-synthetic', GROUP_MEMO_GROUP_IDS: GROUP } });
+    assert.deepEqual(post(ok, [event({ text: '幫我記/在名單內' })]), ['記下了']);
+  });
+
+  test('不需要驗簽：舊的 line_signature 參數有沒有、對不對都不影響結果', () => {
+    const e = env();
+    const raw = JSON.stringify({ events: [event({ text: '幫我記/有參數也一樣' })] });
+    e.call('doPost', { postData: { contents: raw }, parameter: { line_signature: 'garbage' } });
+    assert.equal(notesOf(e).length, 1);
   });
 
   test('既有 line_groups 沒有 cmd_memo 欄＝關（初始化前的正式表就是這樣）', () => {
@@ -252,11 +255,11 @@ describe('群組「幫我記/」：不收的訊息與失敗回覆', () => {
 });
 
 /* ========================================================================== */
-describe('一對一回歸：「幫我記/」照舊，不需要簽章', () => {
+describe('一對一回歸：「幫我記/」照舊', () => {
 
-  test('沒簽章的一對一照常寫、回覆格式不變', () => {
+  test('一對一照常寫、回覆格式不變（不需要綁定）', () => {
     const e = env();
-    const replies = post(e, [event({ type: 'user', userId: MEMBER, text: '幫我記/一對一照舊' })], { sig: null });
+    const replies = post(e, [event({ type: 'user', userId: MEMBER, text: '幫我記/一對一照舊' })]);
     assert.equal(notesOf(e).length, 1);
     assert.equal(notesOf(e)[0].line_id, MEMBER);
     assert.match(replies[0], /記下來了（未分類/);
@@ -265,7 +268,7 @@ describe('一對一回歸：「幫我記/」照舊，不需要簽章', () => {
 
   test('群組裡其他指令照舊走三道門（任務不受影響）', () => {
     const e = env();
-    post(e, [event({ userId: MEMBER, text: '任務/群組任務' })], { sig: null });
+    post(e, [event({ userId: MEMBER, text: '任務/群組任務' })]);
     assert.equal(e.sheets.tasks.toRecords().length, 1);
   });
 });

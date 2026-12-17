@@ -232,8 +232,7 @@ function doPost(e) {
   }
 
   if (body && Object.prototype.toString.call(body.events) === '[object Array]') {
-    // 簽章判定只給「群組幫我記」用（NL-1216-GROUP-MEMO）；既有路徑照舊只靠白名單，行為不變
-    return handleLineWebhook_(body, lineRequestVerified_(e));
+    return handleLineWebhook_(body);
   }
   return handlePwaSync_(e);
 }
@@ -241,11 +240,8 @@ function doPost(e) {
 /**
  * LINE Webhook 處理。
  * 無論內部成敗，一律回 200 —— LINE 收到非 2xx 會重送，重送會造成重複寫入。
- * verified：這次請求有沒有通過 LINE 簽章驗證（lineRequestVerified_）。沒給＝沒通過（fail-closed）
  */
-var LINE_REQUEST_VERIFIED = false;
-function handleLineWebhook_(body, verified) {
-  LINE_REQUEST_VERIFIED = verified === true;
+function handleLineWebhook_(body) {
   try {
     var events = body.events || [];
     for (var i = 0; i < events.length; i++) {
@@ -253,8 +249,6 @@ function handleLineWebhook_(body, verified) {
     }
   } catch (err) {
     console.log('LINE webhook 例外：' + err);
-  } finally {
-    LINE_REQUEST_VERIFIED = false;
   }
   return ContentService
     .createTextOutput(JSON.stringify({ ok: true }))
@@ -2661,23 +2655,23 @@ function groupMessageReply_(text, source, userId) {
 /* 群組「幫我記」（NL-1216-GROUP-MEMO）                                          */
 /*                                                                            */
 /* 在指定群組用「幫我記/內容」，只替發話者本人新增一筆未分類雜記，群組只回「記下了」。*/
+/* 信任模型跟既有群組指令同一套（Neil 2026-12-17 拍板「沿用舊架構」）：             */
+/* payload 的 userId＋白名單＋群組開關＋feat_*，不另外要求驗簽或轉送層。          */
 /* 門依序（任一不過都不寫）：                                                    */
 /*   1. 群組（不收 room）、不是引用回覆                                         */
-/*   2. 這次請求通過 LINE 簽章驗證（lineRequestVerified_）——doPost 讀不到標頭，  */
-/*      要靠前面的轉送層把 x-line-signature 原樣放進網址參數；沒接好＝永遠不過     */
-/*   3. 群組啟用、bot 沒離開、cmd_memo 打勾（新欄空白＝關）                       */
-/*   4. 群組在 GROUP_MEMO_GROUP_IDS（部署端明確允許；沒設＝沒有群組能用）         */
-/*      發話者在 GROUP_MEMO_OWNER_IDS（部署端指定；不看 is_admin）                */
-/*   5. 白名單啟用中、雜記模組開著、有 feat_notes（跟一對一同一套）               */
-/*   6. 內容不是空白、事件有 webhookEventId、事件不超過 6 小時                     */
-/*   7. 同一個 webhookEventId 只寫一次（鎖＋快取 6 小時）                         */
-/* 1～4 不過：不回、不寫 logs（未驗證的請求不能拿來灌 logs，比照 recordLinePerf_）。 */
-/* 5 之後：logs 只寫原因代碼與字數，**不寫正文、userId、群組 id**；回覆一律不帶正文。 */
+/*   2. 群組啟用、bot 沒離開、cmd_memo 打勾（新欄空白＝關）                       */
+/*   3. 綁定（指令碼屬性 group_memo_binding，App 由本人親手綁）：                 */
+/*      這個群組＝綁定的那一個群組，發話者＝綁定的本人（不看 is_admin）            */
+/*      部署端另有 GROUP_MEMO_GROUP_IDS／GROUP_MEMO_OWNER_IDS 時，也要在名單內     */
+/*   4. 白名單啟用中、雜記模組開著、有 feat_notes（跟一對一同一套）               */
+/*   5. 內容不是空白、事件有 webhookEventId、事件不超過 6 小時                     */
+/*   6. 同一個 webhookEventId 只寫一次（鎖＋快取＋notes.src_event）               */
+/* 1～3 不過：不回、不寫 logs（別的群組、別人的訊息不留痕，比照 recordLinePerf_）。 */
+/* 4 之後：logs 只寫原因代碼與字數，**不寫正文、userId、群組 id**；回覆一律不帶正文。 */
 /* ========================================================================== */
 
 var GROUP_MEMO_PREFIX = '幫我記';
 var GROUP_MEMO_FIELD = 'cmd_memo';
-var LINE_SIGNATURE_PARAM = 'line_signature';
 var GROUP_MEMO_OK_REPLY = '記下了';
 var GROUP_MEMO_FAIL_REPLY = '沒記到，請稍後再試。';
 var GROUP_MEMO_LOG_INPUT = '幫我記（群組）';
@@ -2689,12 +2683,12 @@ var GROUP_MEMO_LOCK_MS = 5000;
 /** notes 上的穩定事件鍵欄（跟雜記同一次寫入）：快取被提早清掉也查得到這個事件寫過沒 */
 var GROUP_MEMO_EVENT_FIELD = 'src_event';
 var GROUP_MEMO_EVENT_PREFIX = 'line:';
-/** 最近一次「真的通過簽章驗證」的時間（指令碼屬性，程式自己寫；只放時間、不放內容） */
-var GROUP_MEMO_SIG_OK_KEY = 'group_memo_sig_ok_at';
-/** 多久內有通過驗證的請求，才算「LINE 驗證已接通」 */
-var GROUP_MEMO_READY_MS = 30 * 24 * 3600 * 1000;
-/** 通過驗證時最多每小時記一次時間，不讓每則訊息都寫一次屬性 */
-var GROUP_MEMO_SIG_MARK_MS = 3600 * 1000;
+/**
+ * 唯一核准的群組與本人（指令碼屬性，程式自己寫，JSON：{ group_id, owner_id, at }）。
+ * 只由 App 的群組設定寫（groupSet_ 的 cmd_memo）：管理者親手按＝把「自己」綁到這個群組；
+ * 不能替別人綁，綁了之後別人不能改綁。值是真實 ID，只留在指令碼屬性、不進 repo
+ */
+var GROUP_MEMO_BINDING_KEY = 'group_memo_binding';
 
 /** 「幫我記/…」（前綴前後可有空白）。沒有「/」的「幫我記」不算，照舊走一般群組路徑（不回） */
 function isGroupMemoCommand_(text) {
@@ -2703,68 +2697,7 @@ function isGroupMemoCommand_(text) {
   return slash !== -1 && t.slice(0, slash).trim() === GROUP_MEMO_PREFIX;
 }
 
-/**
- * LINE 簽章驗證：HMAC-SHA256(LINE_CHANNEL_SECRET, 原始 body) 的 base64 要等於網址參數 line_signature。
- * 沒設密鑰、沒帶參數、算不出來、對不上 → false。不丟例外（doPost 不能因此壞掉）。
- * 轉送層沒把 + 編碼時，參數裡的 + 會變空白：換回來再比。
- */
-function lineRequestVerified_(e) {
-  try {
-    var sig = String((e && e.parameter && e.parameter[LINE_SIGNATURE_PARAM]) || '').trim().replace(/ /g, '+');
-    var raw = e && e.postData ? e.postData.contents : '';
-    if (!sig || typeof raw !== 'string' || !raw) return false;
-    var secret = String(PropertiesService.getScriptProperties().getProperty('LINE_CHANNEL_SECRET') || '').trim();
-    if (!secret) return false;
-    var expected = Utilities.base64Encode(Utilities.computeHmacSha256Signature(raw, secret, Utilities.Charset.UTF_8));
-    var ok = sameText_(expected, sig);
-    if (ok) markLineSignatureOk_();
-    return ok;
-  } catch (err) {
-    console.log('LINE 簽章驗證例外，視為未通過：' + err);
-    return false;
-  }
-}
-
-/** 記下「這個時間點真的有通過簽章驗證的請求」。給群組設定判斷接通了沒；失敗不影響這次請求 */
-function markLineSignatureOk_() {
-  try {
-    var props = PropertiesService.getScriptProperties();
-    var last = Date.parse(props.getProperty(GROUP_MEMO_SIG_OK_KEY) || '');
-    if (isFinite(last) && Date.now() - last < GROUP_MEMO_SIG_MARK_MS) return;
-    props.setProperty(GROUP_MEMO_SIG_OK_KEY, new Date().toISOString());
-  } catch (err) {}
-}
-
-/**
- * 群組「幫我記」接通了沒（App 的群組設定用；groupSet_ 開 cmd_memo 前也看這個）。
- * 三個都成立才算：有 LINE_CHANNEL_SECRET、有 GROUP_MEMO_OWNER_IDS、30 天內真的收過一個通過簽章驗證的請求
- * （只有密鑰不算——轉送層沒接好，簽章永遠對不上）。回 { ready, reason, verified_at }，不帶密鑰或 userId
- */
-function groupMemoReadiness_() {
-  var props;
-  try { props = PropertiesService.getScriptProperties(); } catch (err) { return { ready: false, reason: 'props_unavailable', verified_at: '' }; }
-  var at = String(props.getProperty(GROUP_MEMO_SIG_OK_KEY) || '');
-  var out = { ready: false, reason: '', verified_at: at };
-  if (!String(props.getProperty('LINE_CHANNEL_SECRET') || '').trim()) { out.reason = 'no_secret'; return out; }
-  var owners = groupMemoOwners_();
-  if (!Object.keys(owners).length) { out.reason = 'no_owner'; return out; }
-  var t = Date.parse(at);
-  if (!isFinite(t)) { out.reason = 'never_verified'; return out; }
-  if (Date.now() - t > GROUP_MEMO_READY_MS) { out.reason = 'verified_stale'; return out; }
-  out.ready = true;
-  return out;
-}
-
-/** 長度不同直接 false；同長度逐字比完才回（不在第一個不同的字就提早結束） */
-function sameText_(a, b) {
-  a = String(a); b = String(b);
-  if (a.length !== b.length) return false;
-  var diff = 0;
-  for (var i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
-
-/** 部署端指定的擁有者（指令碼屬性，逗號或空白分隔）。讀不到＝沒有人 */
+/** 部署端另外限定的本人名單（指令碼屬性 GROUP_MEMO_OWNER_IDS，逗號或空白分隔）。沒設＝不另外限定（仍要綁定） */
 function groupMemoOwners_() {
   var out = {};
   try {
@@ -2774,7 +2707,7 @@ function groupMemoOwners_() {
   return out;
 }
 
-/** 部署端明確允許開「幫我記」的群組（指令碼屬性 GROUP_MEMO_GROUP_IDS，逗號或空白分隔）。沒設或讀不到＝沒有群組 */
+/** 部署端另外限定的群組名單（指令碼屬性 GROUP_MEMO_GROUP_IDS，逗號或空白分隔）。沒設＝不另外限定（仍要綁定） */
 function groupMemoAllowedGroups_() {
   var out = {};
   try {
@@ -2782,6 +2715,124 @@ function groupMemoAllowedGroups_() {
       .split(/[,，\s]+/).forEach(function (x) { x = x.trim(); if (x) out[x] = true; });
   } catch (err) { return {}; }
   return out;
+}
+
+/** 名單沒設＝不另外限定；有設就要在名單內。讀不到屬性：groupMemoOwners_／AllowedGroups_ 回空＝不限定，所以另判 */
+function groupMemoListed_(list, id) {
+  return !Object.keys(list).length || list[id] === true;
+}
+
+/**
+ * 目前的綁定：{ group_id, owner_id, at }；沒綁、壞掉、讀不到 → null（fail-closed：沒人能用）。
+ * 讀不到屬性時丟例外的話也當 null
+ */
+function groupMemoBinding_() {
+  try {
+    var raw = PropertiesService.getScriptProperties().getProperty(GROUP_MEMO_BINDING_KEY);
+    if (!raw) return null;
+    var b = JSON.parse(raw);
+    var gid = String((b && b.group_id) || '').trim(), uid = String((b && b.owner_id) || '').trim();
+    if (!gid || !uid) return null;
+    return { group_id: gid, owner_id: uid, at: String(b.at || '') };
+  } catch (err) { return null; }
+}
+
+/** 這個群組＋這個人能不能用群組「幫我記」（綁定＋部署端名單）。LINE 寫入與 App 顯示都用這一條 */
+function groupMemoAuthorized_(groupId, userId) {
+  var b = groupMemoBinding_();
+  if (!b || b.group_id !== groupId || b.owner_id !== userId) return false;
+  return groupMemoListed_(groupMemoAllowedGroups_(), groupId) && groupMemoListed_(groupMemoOwners_(), userId);
+}
+
+/* -------------------------------------------------------------------------- */
+/* 群組「幫我記」的開關＝本人綁定（NL-1216-GROUP-MEMO，沿用既有群組指令的權限架構）  */
+/*                                                                            */
+/* 開：管理者親手按，把「自己」（裝置 token 認出的 caller.line_id）綁到這一個群組。  */
+/*     不能替別人綁；已經有人綁了，別人不能改綁；自己已綁別的群組，要先關那個。     */
+/*     還要：自己在白名單啟用中、有 feat_notes；群組 bot 沒離開；                   */
+/*     部署端有設 GROUP_MEMO_GROUP_IDS／GROUP_MEMO_OWNER_IDS 時也要在名單內。      */
+/* 關：任何管理者都能關（出事要能立刻關）。關掉綁定的那個群組＝解除綁定，          */
+/*     不管是本人還是別的管理者關的（Neil 09:46：App 管理者權限就是設定授權，        */
+/*     解除綁定也只走 App，不需要進 GAS 刪屬性）。解除後，誰再開就綁誰自己。         */
+/*     綁定的群組已經不在表上（被刪列）＝失效綁定，不擋別人開。                     */
+/* 綁定存在指令碼屬性 group_memo_binding（真實 ID 只在這裡，不進 repo）。          */
+/* -------------------------------------------------------------------------- */
+
+function groupMemoDenied_(caller, hit, id, why, code) {
+  try { logTransaction_(SETTINGS_LOG_SOURCE, '失敗', 'groupSet ' + (hit.record.name || id), 'cmd_memo ' + why, 'group_id=' + id, '', caller.line_id); } catch (err) {}
+  return { error: code };
+}
+
+/** caller 自己能不能當「幫我記」的本人（不看是哪個群組） */
+function groupMemoCanClaim_(caller) {
+  var u = caller.user || {};
+  if (!truthy_(u.is_admin) || !truthy_(u.is_active)) return false;
+  if (!canUse_(u, FEATURE_BY_SHEET.notes)) return false;
+  return groupMemoListed_(groupMemoOwners_(), keyValue_(caller.line_id));
+}
+
+function groupMemoSet_(caller, all, hit, id, on) {
+  var out = groupMemoSetLocked_(caller, all, hit, id, on);
+  // 被擋時也帶最新綁定狀態，App 照著把按鈕改對（不用重新整理）
+  if (out && out.error && /^memo_/.test(out.error)) out.memo = groupMemoView_(caller, all);
+  return out;
+}
+
+function groupMemoSetLocked_(caller, all, hit, id, on) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) return { error: 'busy' };
+  try {
+    var me = keyValue_(caller.line_id);
+    var binding = groupMemoBinding_();
+    // 綁定的群組已不在表上＝失效綁定：App 看不到、也關不掉它，所以不讓它卡住別人
+    if (binding && !all.rows.some(function (r) { return keyValue_(r.record.group_id) === binding.group_id; })) binding = null;
+    var headers = all.headers;
+    var props = PropertiesService.getScriptProperties();
+    if (on) {
+      if (binding && binding.owner_id !== me) return groupMemoDenied_(caller, hit, id, '已由另一位管理者綁定，要先在 App 解除才能改綁', 'memo_bound_other');
+      if (binding && binding.group_id !== id) return groupMemoDenied_(caller, hit, id, '你已綁定另一個群組，一次只能一個', 'memo_other_group');
+      if (!groupMemoCanClaim_(caller)) return groupMemoDenied_(caller, hit, id, '只有本人（白名單啟用、有雜記權限）能綁定', 'memo_owner_only');
+      if (!groupMemoListed_(groupMemoAllowedGroups_(), id)) return groupMemoDenied_(caller, hit, id, '這個群組未列入允許名單，不能開', 'memo_group_not_allowed');
+      if (keyValue_(hit.record.left_at)) return { error: 'group_left' };
+      ensureColumnsOnSheet_(all.sheet, [GROUP_MEMO_FIELD]);
+      headers = sheetHeaders_(all.sheet);
+      if (!binding) props.setProperty(GROUP_MEMO_BINDING_KEY, JSON.stringify({ group_id: id, owner_id: me, at: new Date().toISOString() }));
+    } else {
+      // 關掉綁定的那一個群組＝解除綁定（本人或別的管理者都一樣；只能從 App 這條已授權的路）
+      if (binding && binding.group_id === id) props.deleteProperty(GROUP_MEMO_BINDING_KEY);
+    }
+    if (headers.indexOf(GROUP_MEMO_FIELD) !== -1) {
+      setDeviceFields_(all.sheet, headers, hit.row, { updated_at: new Date().toISOString(), cmd_memo: on ? 'TRUE' : '' });
+    }
+    invalidateLineGroupsCache_();
+    settingsLog_(caller, 'groupSet ' + (hit.record.name || id), 'cmd_memo → ' + (on ? '開（綁定本人）' : '關（解除綁定）'), 'group_id=' + id);
+    var fresh = readLineGroups_();
+    return { success: true, group_id: id, field: 'cmd_memo', value: on ? 'TRUE' : '', memo: groupMemoView_(caller, fresh.ok ? fresh : all) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * App 用的綁定狀態（只回給管理者看的 adminView／groupSet）：
+ *   bound      有沒有人綁
+ *   group_id   綁的群組（只在表上有這個群組時回；不多帶別的 id）
+ *   mine       綁的是不是 caller 自己（本人的 line_id 不回）
+ *   can_claim  caller 能不能當本人
+ *   allowed_ids 部署端有設群組名單時，表上有、且在名單的群組；沒設＝null（不另外限定）
+ */
+function groupMemoView_(caller, all) {
+  var ids = all.rows.map(function (r) { return keyValue_(r.record.group_id); }).filter(Boolean);
+  var b = groupMemoBinding_();
+  if (b && ids.indexOf(b.group_id) === -1) b = null;   // 綁定的群組不在表上＝失效（跟 groupSet_ 同一套）
+  var list = groupMemoAllowedGroups_();
+  return {
+    bound: !!b,
+    group_id: b && ids.indexOf(b.group_id) !== -1 ? b.group_id : '',
+    mine: !!b && b.owner_id === keyValue_(caller.line_id),
+    can_claim: groupMemoCanClaim_(caller),
+    allowed_ids: Object.keys(list).length ? ids.filter(function (gid) { return list[gid]; }) : null
+  };
 }
 
 /** logs：source 照一對一寫「雜記」；input 固定字串、user_id 留白——不留正文與識別碼 */
@@ -2795,15 +2846,14 @@ function groupMemoReply_(event, text) {
   var msg = (event && event.message) || {};
   if (src.type !== 'group') return null;
   if (msg.quotedMessageId) return null;
-  if (!LINE_REQUEST_VERIFIED) return null;
   var userId = String(src.userId || '').trim();
   if (!userId) return null;
   var all = lineGroupsCached_();
   if (!all.ok) return null;
   var g = findGroup_(all, chatIdOf_(src));
   if (!g || !truthy_(g.record.is_active) || keyValue_(g.record.left_at) || !truthy_(g.record[GROUP_MEMO_FIELD])) return null;
-  if (!groupMemoAllowedGroups_()[keyValue_(g.record.group_id)]) return null;   // Sheet 上手動勾了、但沒列入允許名單：照樣不收
-  if (!groupMemoOwners_()[userId]) return null;
+  // Sheet 上手動勾了 cmd_memo、但不是綁定的群組或本人：照樣不收
+  if (!groupMemoAuthorized_(keyValue_(g.record.group_id), userId)) return null;
 
   var user = lineUserById_(userId);
   if (!user || !truthy_(user.is_active)) { groupMemoLog_('失敗', '發話者不在白名單或已停用', 'not_active'); return GROUP_MEMO_FAIL_REPLY; }
