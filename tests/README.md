@@ -150,6 +150,7 @@
 | `date-local.test.mjs` | PWA 同步 | 雲端日期欄讀回前端時少一天的回歸 |
 | `docs-drift.test.mjs` | 文件 | 文件與程式對齊（本目錄的防漂移檢查，見下） |
 | `email-frontend.test.mjs` | 身份與配對 | 自己的 email 設定（前端） |
+| `edit-text.test.mjs` | 任務、提醒、雜記 | 正文編輯、權限、衝突與跨端重讀 |
 | `line-quick-note.test.mjs` | 雜記、LINE 入口 | LINE「幫我記/」與 App 雜記事後分類 |
 | `line-source.test.mjs` | LINE 入口 | 訊息來源：一對一、群組、多人聊天室 |
 | `line-group-memo.test.mjs` | 雜記、LINE 入口 | 群組「幫我記/」：沒綁定＝不收、只有綁定的本人＋群組、部署端名單只能更窄、重送只寫一次、純文字、不回貼正文、一對一回歸 |
