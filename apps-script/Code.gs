@@ -885,6 +885,12 @@ function routePwaSync_(body, perf) {
   // 搜尋（ADR-021 PR-F，search.gs）：只搜自己的（白板例外），按了才跑
   if (body.action === 'search') return perfJsonOut_(perf, search_(caller, body.q));
 
+  // 正文請求在舊 GAS 找不到分頁。先驗證完整格式才還原目標，沿用下方全部權限及鎖。
+  if (body.action === 'upsert' && (body.text_sheet !== undefined || body.previous_text !== undefined)) {
+    if (body.sheet !== '' || (body.text_sheet !== TASKS_SHEET && body.text_sheet !== 'notes') ||
+        typeof body.previous_text !== 'string') return jsonOut({ error: 'invalid_text_edit' });
+    body.sheet = body.text_sheet;
+  }
   if (NO_PWA_WRITE.indexOf(body.sheet) !== -1 || isBackupSheet_(body.sheet)) {
     console.log('🚫 拒絕對分頁「' + body.sheet + '」做 ' + body.action + '：它是產生出來的，不收寫入');
     return jsonOut({ error: 'sheet_not_writable', sheet: body.sheet });
@@ -989,7 +995,11 @@ function updateExistingText_(body, caller, sheet, headers) {
         !rec.text.replace(tag, '').trim()) return conflict;
   }
   // 單格寫入，保留 src_event、notified 與所有其他欄位。
-  sheet.getRange(rows[0], textCol, 1, 1).setNumberFormat('@').setValues([[rec.text]]);
+  // setValues 會解析等號。用文字物件寫入，讀回確認無公式且字串完全相同。
+  var cell = sheet.getRange(rows[0], textCol);
+  cell.setRichTextValue(SpreadsheetApp.newRichTextValue().setText(rec.text).build());
+  SpreadsheetApp.flush();
+  if (cell.getFormula() || cell.getValue() !== rec.text) return { error: 'text_unconfirmed' };
   return { success: true, updated: true, text_edit: true };
 }
 

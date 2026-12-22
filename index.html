@@ -5654,7 +5654,8 @@ async function saveText(sheet,d){
   render();
   let result;
   try{
-    result=await cloudPost({action:'upsert', sheet, key_field:'id', trigger:'write',
+    // 即使讀完後回退到舊 GAS，也不能讓舊 upsert 取得可寫的表名。
+    result=await cloudPost({action:'upsert', sheet:'', text_sheet:sheet, key_field:'id', trigger:'write',
       previous_text:d.original, record:{id:String(d.id),text}});
   }catch(e){ result=null; }
   d.saving=false;

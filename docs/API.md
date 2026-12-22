@@ -64,6 +64,19 @@
 | `taskDone` | `Code.gs` `taskDone_` | 任務 id 等（見函式註解） | `success` | `not_found`、`reminder_not_completable`、`busy`、`forbidden` | 成員＋feat_tasks（任務模組開著）；擁有者規則同 `upsert`（經 `completeRecurring_`） | 是 | 是 | 是 |
 | `replaceAll` | `Code.gs` `routePwaSync_` | — | — | 一律 `action_retired` | 已退場 | 否 | 是（記一筆拒絕） | 是 |
 
+#### 任務與雜記正文更新（既有 `upsert`）
+
+1. 完整 `boot` 或取得 tasks／notes 的 `readMany` 回傳 `text_edit: true` 才開放送出。尚有待送資料時先等同步。正文草稿只存於記憶體，不排進整列佇列。
+2. 送出 `{action:"upsert", trigger:"write", sheet:"", text_sheet:"tasks", key_field:"id", previous_text:"原文", record:{id:"1", text:"新文"}}`，照常帶裝置 token。`text_sheet` 只接受 `tasks` 或 `notes`。雜記原文和新文都含原有分類前綴。不可把一般 `sheet` 填成目標表名，即使剛才已讀到支援標記。若回退到舊 GAS，空表名找不到分頁，無法覆寫或補列。新 GAS 拒絕不完整或混用的正文格式（`invalid_text_edit`），驗證後才以目標表套用原權限與鎖。
+3. 鎖內要求同 ID 唯一現存、未刪、未封存、原文相符及有編輯權。已完成任務與缺日期的提醒不可改。只寫 text 單格，用 RichTextValue 保留等號等文字，flush 後檢查無公式且字串完全相同。其他欄位含 src_event、notified 均不寫。原文衝突回 `conflict`，讀回異常回 `text_unconfirmed`（可能已寫入）。僅 `success:true` 且 `text_edit:true` 才確認成功，否則保留輸入，禁止退回整列重送。原有整列客戶端行為不變。
+4. 混版回歸可在有基準歷史的 repo 根目錄執行下列指令。測試從新 GAS 讀支援標記，再將實際前端請求送到基準 GAS 的合成試算表，檢查正常列、墓碑與缺列。淺層 CI 另驗請求格式及一般 upsert 的空表名拒絕。
+
+```sh
+base=$(mktemp -d)
+git archive 307872f20bff6c0b082305e36cc457b44abf9f38 apps-script tests/fake-apps-script.mjs tests/fake-drive.mjs | tar -x -C "$base"
+EDIT_TEXT_BASE="$base/tests/fake-apps-script.mjs" node --test tests/edit-text.test.mjs
+```
+
 ### 設定與個人資料
 
 | 動作 | 檔案與函式 | 主要參數 | 成功回應 | 主要錯誤 | 權限 | 寫入 | logs | 效能 |
