@@ -207,11 +207,14 @@
   .task .txt{flex:1; word-break:break-word;}
   .task.done .txt{color:var(--muted); text-decoration:line-through;}
   .task .txt.editable{cursor:pointer;}
+  .task .body-text{white-space:pre-wrap;}
   .task.reminder .meta{font-size:12px; color:var(--muted); margin-top:2px;}
   .prio-pick[hidden]{display:none;}
   #newTaskRecur:not([hidden]){display:contents;}   /* 只是開關用的外殼，排版照原本的 due-row */
   #reminderPastCard summary{cursor:pointer; list-style:none;}
   .task-edit{padding:4px 4px 12px; border-bottom:1px solid var(--line);}
+  .task-edit textarea{width:100%;margin:8px 0;font:inherit;}
+  .note-txt.editable{cursor:pointer;}
   .task-edit .row{margin-top:8px;}
   .task-edit .row .btn, .task-edit .row .btn-outline{flex:1;}
   .del{background:none; border:none; color:var(--muted); font-size:18px; padding:4px 8px; flex:none;}
@@ -2981,6 +2984,8 @@ function pullFailed(){
     別名→正名的換算靠它 */
 function applyCloudData(data, denied, extras, only){
   // only：2.0 分層載入只讀了其中幾張（ADR-021 D-1）。沒讀的那幾張原樣留著，不是清空
+  // 舊 GAS 會忽略 previous_text 而整列覆寫。只對已支援的後端送出。
+  if(extras && (data.tasks || data.notes)) textEditSupported=extras.text_edit===true;
   const want=only || DATA_SHEETS;
   const expenseCfg=(extras||{}).expense_config;
   const deniedList=(Array.isArray(denied)?denied:[]).filter(x=>want.includes(x));
@@ -5619,12 +5624,70 @@ function delTask(id){
 /* ---------- 改到期日與週期（ADR-014 D-22） ----------
    點任務文字打開；只改 due／recurN／recurUnit，其餘原樣送回。
    改了到期日就清 notified：不清的話「延後」之後就再也不會提醒（補議題 ⑤）。 */
-function openTaskEdit(id){ editingTaskId=(editingTaskId===id)?null:id; taskEditDraft=null; renderTasks(); }
-function closeTaskEdit(){ editingTaskId=null; taskEditDraft=null; renderTasks(); }
+let textEditSupported=false, taskText=null, noteText=null;
+function canEditText(sheet,r){
+  return r && !r.del && !boardLocked(r) && inScope(r) && featureAllowed(sheet) &&
+    (sheet==='notes' || (!r.done && (!isReminder(r) || moduleOn('reminders'))));
+}
+function textDraft(r,prefix=''){
+  const original=String(r.txt||'');
+  return {id:r.id, original, prefix, value:original.slice(prefix.length), saving:false};
+}
+function textField(d,name){
+  return `<textarea rows="3" aria-label="正文" ${d.saving?'disabled':''}
+    oninput="${name}.value=this.value">${esc(d.value)}</textarea>`;
+}
+// 草稿不進整列待送佇列。等待雲端確認，失敗保留輸入，避免重送覆蓋別台裝置。
+async function saveText(sheet,d){
+  if(!d || d.saving) return;
+  const find=()=>state[sheet].find(x=>x.id===d.id);
+  const r=find();
+  const text=d.prefix+d.value.trim();
+  if(!d.value.trim()) return toast('正文不能空白');
+  if(sheet==='notes' && !d.prefix && noteTagOf(text)) return toast('開頭的 [類別] 請用分類按鈕設定');
+  if(!canEditText(sheet,r) || String(r.txt)!==d.original) return toast('項目已變動，請複製草稿後重新開啟');
+  if(text===d.original) return sheet==='notes'?closeNoteEdit():closeTaskEdit();
+  if(!myLineId || localOnly || gateMode || !textEditSupported) return toast('尚未連上支援編輯的雲端，請重新整理');
+  if(outbox.length) return toast('請等待同步完成再儲存');
+  const render=sheet==='notes'?renderNotes:renderTasks;
+  d.saving=true;
+  render();
+  let result;
+  try{
+    // 即使讀完後回退到舊 GAS，也不能讓舊 upsert 取得可寫的表名。
+    result=await cloudPost({action:'upsert', sheet:'', text_sheet:sheet, key_field:'id', trigger:'write',
+      previous_text:d.original, record:{id:String(d.id),text}});
+  }catch(e){ result=null; }
+  d.saving=false;
+  if(!result || !result.success || !result.text_edit){
+    render();
+    return toast(result && result.error==='conflict'?'項目已變動，請複製草稿後重新整理':'雲端未確認，請檢查連線或權限再試');
+  }
+  const latest=find();
+  if(latest && String(latest.txt)===d.original) latest.txt=text;
+  const row=(cloudRows[sheet]||[]).find(x=>String(x.id)===String(d.id));
+  if(row && String(row.text)===d.original) row.text=text;
+  if(sheet==='notes') closeNoteEdit(); else closeTaskEdit();
+  toast('正文已儲存');
+}
+function openTaskEdit(id){
+  if(taskText && taskText.saving) return;
+  if(editingTaskId===id) return closeTaskEdit();
+  const t=state.tasks.find(x=>x.id===id);
+  if(!t || boardLocked(t) || !inScope(t)) return;
+  editingTaskId=id;
+  taskText=canEditText('tasks',t)?textDraft(t):null;
+  taskEditDraft=null;
+  renderTasks();
+}
+function closeTaskEdit(){
+  if(taskText && taskText.saving) return;
+  editingTaskId=null; taskEditDraft=null; taskText=null; renderTasks();
+}
 function noteTaskEdit(field, value){ taskEditDraft=Object.assign({}, taskEditDraft||{}, {[field]:value}); }
 function saveTaskEdit(clear){
   const t=state.tasks.find(x=>x.id===editingTaskId);
-  if(!t){ closeTaskEdit(); return; }
+  if(!t || boardLocked(t) || !inScope(t) || (taskText && taskText.saving)) return;
   const val=id=>(document.getElementById(id)||{}).value||'';
   const due=clear?'':val('editTaskDue');
   const recurUnit=clear?'':val('editTaskRecurUnit');
@@ -5633,10 +5696,18 @@ function saveTaskEdit(clear){
   const kind=val('editTaskKind')||t.kind||'';
   if(kind==='reminder' && !due){ toast('提醒要有日期'); return; }
   if(recurUnit && !due){ toast('週期任務要先有到期日'); return; }
+  if(taskText && !clear && !taskEditDraft && taskText.value===taskText.original &&
+     due===(t.due||'') && recurUnit===(t.recurUnit||'') && String(recurN)===String(t.recurN||'') &&
+     (kind||'todo')===(t.kind||'todo')) return closeTaskEdit();
+  if(taskText && taskText.value!==taskText.original){
+    if(clear || (taskEditDraft && (due!==(t.due||'') || recurUnit!==(t.recurUnit||'') ||
+        String(recurN)!==String(t.recurN||'') || kind!==(t.kind||'todo')))) return toast('正文和排程請分開儲存');
+    return saveText('tasks',taskText);
+  }
   if(due!==(t.due||'')) t.notified=false;
   t.due=due; t.recurUnit=recurUnit; t.recurN=recurUnit?(recurN||'1'):'';
   if(kind!==(t.kind||'')){ t.kind=kind; if(kind==='reminder') t.done=false; }
-  editingTaskId=null; taskEditDraft=null;
+  editingTaskId=null; taskEditDraft=null; taskText=null;
   pushTask(t); renderTasks();
   toast(due?'到期日：'+due:'已清除到期日');
 }
@@ -5644,7 +5715,8 @@ function taskEditHtml(t){
   const units=['','天','週','月','年'];
   const d=Object.assign({due:t.due||'', recurN:String(t.recurN||''), recurUnit:t.recurUnit||''}, taskEditDraft||{});
   const kind=d.kind!==undefined ? d.kind : (t.kind==='reminder'?'reminder':'todo');
-  return `<div class="task-edit">
+  return `<div class="task-edit" ${taskText && taskText.saving?'inert':''}>
+    ${taskText && canEditText('tasks',t)?textField(taskText,'taskText'):''}
     <div class="due-row">
       <select id="editTaskKind" aria-label="類型" onchange="noteTaskEdit('kind',this.value)">
         <option value="todo" ${kind==='todo'?'selected':''}>✅ 待辦</option>
@@ -5684,9 +5756,9 @@ function reminderHtml(t, today){
   const meta=[reminderWhen(t, today), reminderRecurLabel(t)].filter(Boolean).join('・');
   const locked=boardLocked(t);
   return `
-    <div class="task reminder">
+    <div class="task reminder" ${taskText && taskText.saving && taskText.id===t.id?'inert':''}>
       <span class="lbl" aria-hidden="true">🔔</span>
-      <div class="txt${locked?'':' editable'}" ${locked?'':`role="button" tabindex="0" onclick="openTaskEdit(${t.id})" title="點一下改日期與重複"`}>${esc(t.txt)}${t.origin_chat?` <span class="tag" title="在 LINE 群組建立：提醒推回這個群組">👥 ${esc(groupNames[t.origin_chat]||'群組')}</span>`:''}${locked?' '+boardOwnerTag(t):''}
+      <div class="txt${locked?'':' editable'}" ${locked?'':`role="button" tabindex="0" onclick="openTaskEdit(${t.id})" title="點一下改正文、日期與重複"`}><span class="body-text">${esc(t.txt)}</span>${t.origin_chat?` <span class="tag" title="在 LINE 群組建立：提醒推回這個群組">👥 ${esc(groupNames[t.origin_chat]||'群組')}</span>`:''}${locked?' '+boardOwnerTag(t):''}
         <div class="meta">${esc(meta)}</div></div>
       ${locked?'':`<button class="pin ${t.board?'on':''}" onclick="toggleBoard('tasks',${t.id})"
         aria-label="釘到白板" title="釘到共用白板">📌</button>
@@ -5718,11 +5790,11 @@ function renderTasks(){
     const p=t.priority||DEFAULT_PRIORITY;
     const locked=boardLocked(t);
     return `
-    <div class="task ${t.done?'done':''}">
+    <div class="task ${t.done?'done':''}" ${taskText && taskText.saving && taskText.id===t.id?'inert':''}>
       <input type="checkbox" ${t.done?'checked':''} ${locked?'disabled':`onchange="toggleTask(${t.id})"`}>
       <button class="prio-dot prio-${p}" ${locked?'disabled':`onclick="cyclePriority(${t.id})"`}
         aria-label="優先度 ${PRIORITY_LABEL[p]}${locked?'':'，點擊切換'}" title="優先度：${PRIORITY_LABEL[p]}"></button>
-      <div class="txt${locked?'':' editable'}" ${locked?'':`role="button" tabindex="0" onclick="openTaskEdit(${t.id})" title="點一下改到期日與週期"`}>${esc(t.txt)}${t.origin_chat?` <span class="tag" title="在 LINE 群組建立：到期提醒推回這個群組">👥 ${esc(groupNames[t.origin_chat]||'群組')}</span>`:''}${t.due?` <span class="tag">${esc(t.due)}${t.recurUnit?'／每'+esc(String(t.recurN||1))+esc(t.recurUnit):''}</span>`:''}${locked?' '+boardOwnerTag(t):''}</div>
+      <div class="txt${locked?'':' editable'}" ${locked?'':`role="button" tabindex="0" onclick="openTaskEdit(${t.id})" title="${t.done?'點一下改到期日與週期':'點一下改正文、到期日與週期'}"`}><span class="body-text">${esc(t.txt)}</span>${t.origin_chat?` <span class="tag" title="在 LINE 群組建立：到期提醒推回這個群組">👥 ${esc(groupNames[t.origin_chat]||'群組')}</span>`:''}${t.due?` <span class="tag">${esc(t.due)}${t.recurUnit?'／每'+esc(String(t.recurN||1))+esc(t.recurUnit):''}</span>`:''}${locked?' '+boardOwnerTag(t):''}</div>
       ${locked?'':`<button class="pin ${t.board?'on':''}" onclick="toggleBoard('tasks',${t.id})"
         aria-label="釘到白板" title="釘到共用白板">📌</button>
       <button class="del" onclick="delTask(${t.id})" aria-label="刪除">✕</button>`}
@@ -5790,14 +5862,36 @@ function noteTagPickerHtml(n){
     return '<button class="type-btn'+(cur===t?' sel':'')+'" onclick="setNoteTag('+n.id+',\''+t+'\')">'+esc(t)+'</button>';
   }).join('')+'</div>';
 }
+function openNoteEdit(id){
+  if(noteText && noteText.saving) return;
+  const n=state.notes.find(x=>x.id===id);
+  if(!canEditText('notes',n)) return;
+  noteText=noteText && noteText.id===id?null:textDraft(n,(NOTE_TAG_RE.exec(n.txt)||[''])[0]);
+  renderNotes();
+}
+function closeNoteEdit(){
+  if(noteText && noteText.saving) return;
+  noteText=null;
+  renderNotes();
+}
+function noteEditHtml(n){
+  if(!canEditText('notes',n) || !noteText || noteText.id!==n.id) return '';
+  return `<div class="task-edit" ${noteText.saving?'inert':''}>
+    ${textField(noteText,'noteText')}
+    <div class="row">
+      <button class="btn" onclick="saveText('notes',noteText)">儲存</button>
+      <button class="btn-outline" onclick="closeNoteEdit()">取消</button>
+    </div></div>`;
+}
 function renderNotes(){
   renderNoteSeg();
   const el=document.getElementById('noteList');
   const list=state.notes.filter(inScope);
   if(!list.length){el.innerHTML='<div class="empty-hint">雜項、靈感、備忘都丟這裡</div>'; return;}
   el.innerHTML=list.map(n=>`
-    <div class="note-item" id="note-${esc(n.id)}">
-      <div class="note-txt">${esc(n.txt)}</div>
+    <div class="note-item" ${noteText && noteText.saving && noteText.id===n.id?'inert':''} id="note-${esc(n.id)}">
+      <div class="note-txt${canEditText('notes',n)?' editable':''}" ${canEditText('notes',n)?`role="button" tabindex="0" onclick="openNoteEdit(${n.id})"`:''}>${esc(n.txt)}</div>
+      ${noteEditHtml(n)}
       <div class="note-meta">
         <span><span class="mood-meta">${fmtTime(n.ts)}</span>${boardLocked(n) ? '' : ` <button class="note-tag${noteTagOf(n.txt)?'':' none'}" onclick="openNoteTag(${n.id})" aria-label="分類" title="${noteTagOf(n.txt)?'換類別':'分類'}">🏷️ ${noteTagOf(n.txt)?'換類別':'未分類'}</button>`}</span>
         ${boardLocked(n) ? boardOwnerTag(n) : `<button class="pin ${n.board?'on':''}" onclick="toggleBoard('notes',${n.id})" aria-label="釘到白板" title="釘到共用白板">📌</button>

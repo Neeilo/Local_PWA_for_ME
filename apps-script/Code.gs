@@ -483,6 +483,7 @@ function bootResponse_(caller, perf) {
   var out = {
     session: bootSession_(caller),
     line_users: users.error ? [] : withoutTombstones_(users.rows),
+    text_edit: true,
     data: many.data,
     denied: many.denied,
     // Apps 的圖示與總開關（ADR-021 D-9 ①）。1.0 用它藏起關掉的入口，2.0 用它排 Apps Grid
@@ -794,6 +795,7 @@ function routePwaSync_(body, perf) {
     modulesOff_(ssMany);
     var many = perfStage_(perf, 'sheets', function () { return readManyFrom_(ssMany, caller.user, body.sheets, perf); });
     // 2.0 開機不帶群組名（ADR-021 D-1）：進任務頁讀 tasks 時順便要（groups:true）。1.0 不帶這個參數，回應不變
+    if (many.data.tasks || many.data.notes) many.text_edit = true;
     if (body.groups === true && many.data.tasks) many.group_names = perfStage_(perf, 'groups', function () { return taskGroupNames_(many.data.tasks); });
     // 圖書館分類（ADR-023 D-7）：讀了 clips 的才帶清單（點開圖書館那一次，不進冷開機）
     if (many.data && Array.isArray(many.data.clips) && canUse_(caller.user, CLIPS_FEATURE)) {
@@ -883,6 +885,12 @@ function routePwaSync_(body, perf) {
   // 搜尋（ADR-021 PR-F，search.gs）：只搜自己的（白板例外），按了才跑
   if (body.action === 'search') return perfJsonOut_(perf, search_(caller, body.q));
 
+  // 正文請求在舊 GAS 找不到分頁。先驗證完整格式才還原目標，沿用下方全部權限及鎖。
+  if (body.action === 'upsert' && (body.text_sheet !== undefined || body.previous_text !== undefined)) {
+    if (body.sheet !== '' || (body.text_sheet !== TASKS_SHEET && body.text_sheet !== 'notes') ||
+        typeof body.previous_text !== 'string') return jsonOut({ error: 'invalid_text_edit' });
+    body.sheet = body.text_sheet;
+  }
   if (NO_PWA_WRITE.indexOf(body.sheet) !== -1 || isBackupSheet_(body.sheet)) {
     console.log('🚫 拒絕對分頁「' + body.sheet + '」做 ' + body.action + '：它是產生出來的，不收寫入');
     return jsonOut({ error: 'sheet_not_writable', sheet: body.sheet });
@@ -959,8 +967,55 @@ function clipLogAlready_(out) {
 }
 
 /** PWA 單筆 upsert。呼叫端（routePwaSync_）已拿著寫入鎖 */
+// 在既有 upsert 鎖內比對原文。一般 upsert 會補列、覆蓋整列，不能用來修正文。
+function updateExistingText_(body, caller, sheet, headers) {
+  var rec = body.record || {};
+  var id = keyValue_(rec.id);
+  var idCol = headers.indexOf('id') + 1;
+  var textCol = headers.indexOf('text') + 1;
+  var conflict = { error: 'conflict' };
+  if (!id || !idCol || !textCol || typeof rec.text !== 'string' || !rec.text.trim()) return conflict;
+  var rows = findRowsByKey_(sheet, [idCol], id);
+  if (rows.length !== 1) return conflict;
+  var values = sheet.getRange(rows[0], 1, 1, headers.length).getValues()[0];
+  var current = {};
+  headers.forEach(function (h, i) { current[h] = values[i]; });
+  var denied = boardOwnerDenied_(sheet, headers, current, body.sheet, caller, 'upsert');
+  if (denied) return denied;
+  if (isTombstone_(current) || truthy_(current.archive) || String(current.text) !== body.previous_text) return conflict;
+  if (body.sheet === TASKS_SHEET) {
+    if (truthy_(current.is_completed)) return conflict;
+    if (isReminder_(current)) {
+      if (!moduleOn_('reminders')) return moduleOffDenied_('reminders', 'upsert', id, caller.line_id);
+      if (!current.due_date) return conflict;
+    }
+  } else {
+    var tag = /^\[([^\]]+)\]\s*/;
+    if ((body.previous_text.match(tag) || [''])[0] !== (rec.text.match(tag) || [''])[0] ||
+        !rec.text.replace(tag, '').trim()) return conflict;
+  }
+  // 單格寫入，保留 src_event、notified 與所有其他欄位。
+  // setValues 會解析等號。用文字物件寫入，讀回確認無公式且字串完全相同。
+  var cell = sheet.getRange(rows[0], textCol);
+  cell.setRichTextValue(SpreadsheetApp.newRichTextValue().setText(rec.text).build());
+  SpreadsheetApp.flush();
+  if (cell.getFormula() || cell.getValue() !== rec.text) return { error: 'text_unconfirmed' };
+  return { success: true, updated: true, text_edit: true };
+}
+
 function pwaUpsert_(body, caller, sheet) {
   const headers = sheetHeaders_(sheet);
+  if ((body.sheet === TASKS_SHEET || body.sheet === 'notes') && body.previous_text !== undefined) {
+    var result;
+    try {
+      result = updateExistingText_(body, caller, sheet, headers);
+    } catch (err) {
+      pwaUpsertLog_(body.sheet, body.record, caller, null, err);
+      throw err;
+    }
+    if (!result.permanent) pwaUpsertLog_(body.sheet, body.record, caller, result);
+    return result;
+  }
   // key_field 可以是字串或陣列：line_users 用 'line_id'，reviews 用
   // ['review_date','line_id']（那張表沒有 id 欄，ADR-009 §一.5）
   var record = body.sheet === TASKS_SHEET ? guardReminderDone_(keepOriginChat_(sheet, headers, body.record || {}), caller)
